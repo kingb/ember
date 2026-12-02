@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Entitlements for Ember.app, applied at codesign time by scripts/bundle-macos.sh.
+
+  macOS treats a terminal as the "responsible" app for everything started in it,
+  so a microphone or camera request from a shell, ffmpeg or a dictation tool is
+  made in Ember's name. Under the hardened runtime that release builds use,
+  macOS refuses those requests outright unless the app holds these
+  entitlements, and it never shows a prompt. The matching usage strings live
+  in Info.plist. scripts/check-macos-bundle.sh fails the build if either goes
+  missing.
+-->
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.device.audio-input</key> <true/>
+    <key>com.apple.security.device.camera</key>      <true/>
+</dict>
+</plist>

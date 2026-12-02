@@ -70,6 +70,13 @@ jobs:
           grep -q 'grid conformance: all [0-9]* corpus cases agree' "$RUNNER_TEMP/grid-conformance.log"
       - name: Bench (compile gate)
         run: cargo bench --all --no-run
+      # Builds and ad-hoc signs Ember.app, then runs scripts/check-macos-bundle.sh
+      # (bundle-macos.sh calls it). Fails if the bundle stops declaring the
+      # microphone/camera usage strings or entitlements, without which macOS
+      # silently denies them to everything run in a tab.
+      - name: macOS bundle permissions
+        if: runner.os == 'macOS'
+        run: scripts/bundle-macos.sh --debug
 
   licenses:
     name: license gate
