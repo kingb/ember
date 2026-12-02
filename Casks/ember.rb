@@ -1,14 +1,14 @@
 cask "ember" do
-  version "0.6.2"
+  version "0.7.0"
 
   on_arm do
-    sha256 "a9ed4213feb2c2efd79300b0b6c5748930c11a252e2a73dd9a85ee6e4e7062a0"
+    sha256 "36fc749973e369ddfee2639ac472078bfb764b2e7948f9a185dbe3cbdb649e69"
 
     url "https://github.com/kingb/ember/releases/download/v#{version}/Ember-#{version}-macos-arm64.zip",
         verified: "github.com/kingb/ember/"
   end
   on_intel do
-    sha256 "22c509ae9c33733b436abe4646d53d2f8a7760b2d9f777c9a9845210a88aec5b"
+    sha256 "801fcb7c7041c191791580d4c137149059335d4b7ed551d6eecd7b410b8e19fd"
 
     url "https://github.com/kingb/ember/releases/download/v#{version}/Ember-#{version}-macos-x86_64.zip",
         verified: "github.com/kingb/ember/"
