@@ -6,6 +6,37 @@ follow [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
+### Added
+
+- Scripts and AI agents can now move a tab within its window through Ember's
+  MCP server, with the new `ember_reorder_tab` tool. Pick the tab by position
+  or title (by default, the active tab), and say where it goes: a position, or
+  before or after another tab by title. The moved tab keeps its panes and
+  running programs, and the active tab stays active. A title that matches more
+  than one tab is refused rather than guessed, and a move is refused while a
+  tab is being renamed or dragged.
+
+### Fixed
+
+- Clickable links whose visible text differs from their address work again,
+  such as the labelled links Claude Code prints. Programs mark these with an
+  OSC 8 hyperlink: the label is what you see, and the address is hidden in the
+  link. Ember stopped recognising them in 0.5.0. It now does again, without
+  slowing down output that contains no links. Opening a link works as before:
+  click it at a prompt, or Cmd-click it (Ctrl-click on Linux) in a program
+  that uses the mouse.
+  Only http and https links open.
+- Programs run in Ember on macOS can now use the microphone and camera. macOS
+  asks for these in the terminal's name on behalf of anything started in it,
+  and Ember did not declare that it might need them, so every request was
+  denied without a prompt: a recording made with a tool like ffmpeg from an
+  Ember tab captured only silence, and Ember never appeared under Privacy &
+  Security. The first time a program in Ember asks for the microphone or
+  camera, macOS now shows its usual permission prompt, and Ember appears in
+  those settings so you can turn access on or off.
+
 ## [0.6.2] - 2026-10-20
 
 ### Fixed
@@ -387,7 +418,8 @@ this first release:
   created owner-only, use no fixed or predictable paths, and return
   JSON-encoded errors rather than leaking internal state.
 
-[Unreleased]: https://github.com/kingb/ember/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/kingb/ember/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/kingb/ember/compare/v0.6.2...v0.7.0
 [0.6.2]: https://github.com/kingb/ember/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/kingb/ember/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/kingb/ember/compare/v0.5.0...v0.6.0
