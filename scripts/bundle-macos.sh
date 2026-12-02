@@ -25,6 +25,7 @@ BIN_NAME="ember-term"
 BUNDLE_ID="com.emberterm.ember"
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 ICON="crates/ember-app/assets/icon.icns"
+ENTITLEMENTS="crates/ember-app/macos/Ember.entitlements"
 
 APP="target/${APP_NAME}.app"
 CONTENTS="${APP}/Contents"
@@ -57,6 +58,11 @@ cat > "${CONTENTS}/Info.plist" <<PLIST
     <!-- A terminal is not a document-based app; it manages its own windows. -->
     <key>LSApplicationCategoryType</key> <string>public.app-category.developer-tools</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key> <true/>
+    <!-- macOS asks for the microphone and camera in Ember's name on behalf of
+         anything run in a tab. Without these strings it denies silently and
+         never prompts. They pair with ${ENTITLEMENTS}. -->
+    <key>NSMicrophoneUsageDescription</key> <string>A program running in Ember wants to use the microphone.</string>
+    <key>NSCameraUsageDescription</key>     <string>A program running in Ember wants to use the camera.</string>
 </dict>
 </plist>
 PLIST
@@ -68,14 +74,19 @@ SIGN_ID="${CODESIGN_ID:--}"
 echo "→ codesign (${SIGN_ID})…"
 if [[ "${SIGN_ID}" == "-" ]]; then
   # Ad-hoc: fine for local launch, fast, no network.
-  codesign --force --sign - "${APP}"
+  codesign --force --sign - --entitlements "${ENTITLEMENTS}" "${APP}"
 else
   # Real Developer ID: hardened runtime + a secure timestamp, both of which
   # notarization requires. Ember.app has no nested frameworks or dylibs (the
   # Rust binary links statically), so signing the bundle covers everything.
-  codesign --force --options runtime --timestamp --sign "${SIGN_ID}" "${APP}"
+  codesign --force --options runtime --timestamp --entitlements "${ENTITLEMENTS}" \
+    --sign "${SIGN_ID}" "${APP}"
 fi
 codesign --verify --verbose "${APP}" 2>&1 | sed 's/^/   /'
+
+# Fail the build, not the user, if a packaging change drops the microphone or
+# camera permission.
+scripts/check-macos-bundle.sh "${APP}"
 
 echo "✓ built ${APP}  (v${VERSION})"
 
