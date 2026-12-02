@@ -74,4 +74,10 @@ _commit "2026-01-05T16:40:00" "Enable release LTO"
 # splits-horizontal shot differ run-to-run and false-flag the render diff.
 find "$HOMEDIR/project" -exec touch -t 202601051200 {} +
 
+# Labelled links (OSC 8), shaped like the ones an AI coding agent prints: the
+# visible text is a label and the address lives only in the escape sequence.
+# Kept outside the project so `ls` and the git history in other shots stay
+# unchanged.
+printf 'Opened two pages for this change:\n\n  \033]8;;https://emberterm.com/docs\033\\⧉ Ember docs\033]8;;\033\\\n  \033]8;;https://emberterm.com/changelog\033\\⧉ Changelog\033]8;;\033\\\n\nA plain address works too: https://emberterm.com\n' > "$HOMEDIR/agent-output.txt"
+
 echo "demo env ready: $HOMEDIR"

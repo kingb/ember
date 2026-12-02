@@ -20,6 +20,9 @@ cd "$HOMEDIR/project/ember"
 # /bin/sh which reads neither. Prefer zsh (its .zshrc), then bash, so the demo
 # renders identically on macOS (default zsh) and inside the Linux container.
 export SHELL="$(command -v zsh || command -v bash || echo "${SHELL:-/bin/sh}")"
+# zsh reads its rc files from $ZDOTDIR when set, not $HOME, so an inherited
+# ZDOTDIR would load the real dotfiles and put a real prompt in the shots.
+unset ZDOTDIR
 # Trail-segment length matches the 15fps the app ships as the sparks default.
 export EMBER_SPARK_DT="${EMBER_SPARK_DT:-0.0667}"
 
@@ -70,5 +73,9 @@ shot selection.png --run "git log --oneline -6" --select "3,0,3,44" --select-mod
 # Clickable URLs: the demo README carries a URL, rendered with the subtle
 # always-on underline (v0.2.0+ binaries only).
 shot urls.png --run "cat README.md"
+
+# Labelled links (OSC 8): the label is underlined and opens the hidden address
+# (v0.7.0+ binaries only).
+shot labelled-links.png --run "cat ~/agent-output.txt"
 
 echo "done -> $OUT"
