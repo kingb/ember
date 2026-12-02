@@ -23,11 +23,9 @@ follow [Semantic Versioning](https://semver.org).
 - Clickable links whose visible text differs from their address work again,
   such as the labelled links Claude Code prints. Programs mark these with an
   OSC 8 hyperlink: the label is what you see, and the address is hidden in the
-  link. Ember stopped recognising them in 0.5.0. It now does again, without
-  slowing down output that contains no links. Opening a link works as before:
-  click it at a prompt, or Cmd-click it (Ctrl-click on Linux) in a program
-  that uses the mouse.
-  Only http and https links open.
+  link. Ember stopped recognising them in 0.5.0. It now does again. Opening a
+  link works as before: click it at a prompt, or Cmd-click it (Ctrl-click on
+  Linux) in a program that uses the mouse. Only http and https links open.
 - Programs run in Ember on macOS can now use the microphone and camera. macOS
   asks for these in the terminal's name on behalf of anything started in it,
   and Ember did not declare that it might need them, so every request was
