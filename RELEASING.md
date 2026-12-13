@@ -113,6 +113,13 @@ Every one of these has bitten a real release. Read once.
       re-sign → notarize → staple). (Fully scripting this per-arch chain
       end-to-end is a tracked follow-up; today it runs from a scripted chain in
       the release worktree.)
+- [ ] The x86_64 re-sign **must carry the entitlements**. Swapping the binary
+      and re-signing with plain `codesign --force` drops them, and the Intel
+      build then ships without microphone and camera access:
+      `codesign --force --options runtime --timestamp --entitlements
+      crates/ember-app/macos/Ember.entitlements --sign "$ID" <x86>/Ember.app`
+- [ ] **⛔ GATE:** `scripts/check-macos-bundle.sh` passes on **both** arch
+      apps (arm64 and x86_64) before either is notarized.
 - [ ] **⛔ GATE:** every `notarytool submit` returns `status: Accepted` and
       `stapler validate` passes for each artifact.
 - [ ] Upload all three: `Ember-X.Y.Z-macos-arm64.zip`, `-arm64.dmg`,
