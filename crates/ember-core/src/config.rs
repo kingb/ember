@@ -51,6 +51,14 @@ pub struct Config {
     /// launch, whether restoring asks first, and whether shell commands are
     /// captured for the restore pre-type. See [`RestoreConfig`].
     pub restore: RestoreConfig,
+    /// The program each new pane runs. Unset = `$SHELL`, else the platform
+    /// default (`/bin/sh`; on Windows pwsh → powershell → `%COMSPEC%`). E.g.
+    /// `shell = "wsl.exe"` opens every pane in WSL. config.toml only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    /// Arguments for `shell` (ignored when `shell` is unset). config.toml only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
 }
 
 impl Default for Config {
@@ -66,6 +74,8 @@ impl Default for Config {
             osc52_read: false,
             wisp_style: WispStyleSelection::Cinder,
             restore: RestoreConfig::default(),
+            shell: None,
+            args: Vec::new(),
         }
     }
 }

@@ -125,8 +125,36 @@ fn prepare_zsh(dir: &Path) -> std::io::Result<Injection> {
     })
 }
 
-const RCFILE_BASH_HEAD: &str = r#"[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc"
-_ember_precmd() {
+const RCFILE_BASH_HEAD: &str = concat!(
+    r#"[ -f "$HOME/.bashrc" ] && source "$HOME/.bashrc"
+"#,
+    bash_hooks!()
+);
+
+/// The WSL-pane rcfile: `wsl.exe` normally starts a LOGIN shell (so
+/// `~/.profile` puts `~/.local/bin` etc. on PATH), but a login bash ignores
+/// `--rcfile`. So run interactive non-login and source `~/.profile` here
+/// instead — it chains `~/.bashrc` itself on stock distros; without a
+/// `.profile`, source `.bashrc` directly.
+const RCFILE_BASH_WSL: &str = concat!(
+    r#"if [ -f "$HOME/.profile" ]; then . "$HOME/.profile"; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+"#,
+    bash_hooks!()
+);
+
+/// Write the WSL-pane bash rcfile into `dir`; returns its (Windows) path.
+pub fn prepare_bash_wsl(dir: &Path) -> std::io::Result<PathBuf> {
+    create_private_dir(dir)?;
+    let rc = dir.join("ember-bash-wsl-rc");
+    std::fs::write(&rc, RCFILE_BASH_WSL)?;
+    Ok(rc)
+}
+
+/// The OSC 133/633/1337 bash hooks shared by both rcfiles (a macro so both
+/// consts can `concat!` it at compile time).
+macro_rules! bash_hooks {
+    () => {
+        r#"_ember_precmd() {
   # `$?` here is the FOREGROUND command's exit status only because
   # `_ember_status` was captured before the user's own PROMPT_COMMAND
   # fragments (starship, direnv, etc.) ran and reset `$?` to their own —
@@ -156,7 +184,10 @@ case "$PROMPT_COMMAND" in
   *) PROMPT_COMMAND="_ember_status=\$?; ${PROMPT_COMMAND:+$PROMPT_COMMAND; }_ember_precmd" ;;
 esac
 trap 'if [ "$_ember_interactive" = "on" ] && [ -z "$COMP_LINE" ]; then _ember_interactive=; _ember_hist_line=$(HISTTIMEFORMAT= history 1); if [ -n "$_ember_hist_line" ] && [ "$_ember_hist_line" != "$_ember_last_hist" ]; then _ember_last_hist=$_ember_hist_line; _ember_cmd=$(printf "%s\n" "$_ember_hist_line" | sed "s/^[[:space:]]*[0-9]*[[:space:]]*//"); printf "\e]633;E;%s\e\\" "$(_ember_escape_cmd "$_ember_cmd")"; fi; fi; printf "\e]133;C\e\\"' DEBUG
-"#;
+"#
+    };
+}
+use bash_hooks;
 
 fn prepare_bash(dir: &Path) -> std::io::Result<Injection> {
     create_private_dir(dir)?;
@@ -217,6 +248,24 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wsl_rcfile_sources_profile_and_parses() {
+        let dir = std::env::temp_dir().join(format!("ember-si-wsl-{}", std::process::id()));
+        let rc = prepare_bash_wsl(&dir).unwrap();
+        let body = std::fs::read_to_string(&rc).unwrap();
+        assert!(body.starts_with("if [ -f \"$HOME/.profile\" ]"));
+        assert!(body.contains("633;E") && body.contains("1337;CurrentDir"));
+        // Syntax-check with bash when available (it always is on CI Linux).
+        if let Ok(st) = std::process::Command::new("bash")
+            .arg("-n")
+            .arg(&rc)
+            .status()
+        {
+            assert!(st.success(), "WSL rcfile has a bash syntax error");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn zsh_writes_chaining_files_and_env() {
