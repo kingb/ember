@@ -453,6 +453,12 @@ pub(crate) struct WindowState {
     /// Visual bell: when the current ember flash started (None = no flash), and the
     /// set of tabs with an unseen bell (a background tab belled).
     pub(crate) bell_flash_since: Option<Instant>,
+    /// Fire mood (see `advance_mood`): when this window last sent a typed
+    /// key to a pane, the eased `typing`/`working` levels, and the last
+    /// easing tick.
+    pub(crate) last_typed: Option<Instant>,
+    pub(crate) mood: (f32, f32),
+    mood_tick: Option<Instant>,
     pub(crate) belled_tabs: std::collections::HashSet<TabId>,
     /// Last cursor position in **logical** px.
     pub(crate) cursor: (f64, f64),
@@ -848,6 +854,9 @@ impl WindowState {
             render_ema_ms: 0.0,
             last_anim: Instant::now(),
             bell_flash_since: None,
+            last_typed: None,
+            mood: (0.0, 0.0),
+            mood_tick: None,
             belled_tabs: std::collections::HashSet::new(),
             cursor: (0.0, 0.0),
             pane_rects: Vec::new(),
@@ -1546,9 +1555,27 @@ impl WindowState {
             .filter(|(_, t)| Some(t.id) != excluded_tab)
             .map(|(i, t)| {
                 let editing = editing_tab == Some(i);
+                // An un-renamed tab running Claude Code shows the session
+                // name (its focused pane's, else the first Claude pane's).
+                let claude = if t.title.is_empty() {
+                    t.root
+                        .session_of(t.focus)
+                        .and_then(|s| shared.claude.get(s))
+                        .or_else(|| {
+                            t.root
+                                .leaves()
+                                .iter()
+                                .find_map(|(_, s)| shared.claude.get(s))
+                        })
+                } else {
+                    None
+                };
                 TabLabel {
+                    claude: claude.is_some() && !editing,
                     title: if editing {
                         format!("{}{}", self.edit_buffer, self.ime_preedit)
+                    } else if let Some(c) = claude {
+                        c.name.clone()
                     } else {
                         tab_display_title(&t.title, i)
                     },
@@ -4855,7 +4882,8 @@ impl WindowState {
     /// backdrop image only when the configured path changes (cheap on idle changes).
     pub(crate) fn apply_appearance(&mut self, shared: &Shared) {
         let t = shared.backdrop_since.elapsed().as_secs_f32();
-        let params = shared.backdrop_params(t);
+        let mut params = shared.backdrop_params(t);
+        (params.typing, params.working) = self.mood;
         self.renderer.set_backdrop(params);
 
         let want = shared.config.background.image.clone();
@@ -4893,8 +4921,10 @@ impl WindowState {
             self.renderer.set_about_anim(ember_glow(t), t);
         }
         if self.backdrop_animating(shared) {
-            let params =
+            self.advance_mood(shared, now);
+            let mut params =
                 shared.backdrop_params(now.duration_since(shared.backdrop_since).as_secs_f32());
+            (params.typing, params.working) = self.mood;
             self.renderer.set_backdrop(params);
         }
         if let Some(since) = self.bell_flash_since {
@@ -4934,6 +4964,28 @@ impl WindowState {
     /// phase; see the module-level note on `advance_animations` for why no
     /// extra code is needed to make that "freeze" happen). A modal overlay
     /// or an occluded/asleep window still goes fully quiet regardless.
+    /// Ease the fire mood toward this instant's activity: `typing` while a
+    /// key was sent within [`TYPING_HOLD`], `working` while any pane in the
+    /// active tab has Claude mid-turn. See [`ease_mood`] for the rates.
+    fn advance_mood(&mut self, shared: &Shared, now: Instant) {
+        let dt = self
+            .mood_tick
+            .map(|p| now.saturating_duration_since(p).as_secs_f32())
+            .unwrap_or(0.0)
+            .min(0.25); // a long gap (frozen/occluded) resumes, never leaps
+        self.mood_tick = Some(now);
+        let typing = self
+            .last_typed
+            .is_some_and(|t| now.saturating_duration_since(t) < TYPING_HOLD);
+        let working = self.tree.tabs.get(self.tree.active).is_some_and(|tab| {
+            tab.root
+                .leaves()
+                .iter()
+                .any(|(_, s)| shared.claude.get(s).is_some_and(|c| c.working))
+        });
+        self.mood = ease_mood(self.mood, typing, working, dt);
+    }
+
     pub(crate) fn backdrop_animating(&self, shared: &Shared) -> bool {
         if self.occluded || self.help || self.about || self.settings_open {
             return false;
@@ -5760,4 +5812,30 @@ mod tests {
             assert!(carry_exclusion_needs_clearing(true, Some(ex)));
         }
     }
+}
+
+/// How long after the last keystroke the window still counts as "typing".
+const TYPING_HOLD: std::time::Duration = std::time::Duration::from_millis(1200);
+
+/// One easing step of the fire mood `(typing, working)` toward its targets.
+/// Rises take ~2.5–3 s to go all the way (red → orange → yellow, or → white
+/// → blue); falls are slower (~4–5 s) so the colors drift back through the
+/// cycle to the default dim red rather than snapping.
+pub(crate) fn ease_mood(
+    (typing, working): (f32, f32),
+    typing_on: bool,
+    working_on: bool,
+    dt: f32,
+) -> (f32, f32) {
+    let step = |v: f32, on: bool, up: f32, down: f32| {
+        if on {
+            (v + up * dt).min(1.0)
+        } else {
+            (v - down * dt).max(0.0)
+        }
+    };
+    (
+        step(typing, typing_on, 0.40, 0.22),
+        step(working, working_on, 0.35, 0.20),
+    )
 }

@@ -15,9 +15,6 @@ use crate::renderer::{
 };
 use crate::selection::Selection;
 
-/// Deep, cooling ember the sparks fade toward as they rise.
-const EMBER_DARK: Rgb = Rgb::new(0x7a, 0x1a, 0x05);
-
 /// Push the campfire backdrop (a warm vertical gradient + a darkening legibility
 /// scrim) into the alpha-blended quad list, drawn behind the cells. Both are
 /// opt-in via [`BackdropParams`]; the sparks are a separate additive pass.
@@ -32,13 +29,13 @@ pub(crate) fn push_backdrop(
         // Dark warm vertical gradient: near-black at the top → ember-warm at the
         // bottom (where the "fire" is), as opaque horizontal bands.
         const TOP: Rgb = Rgb::new(0x0d, 0x08, 0x06);
-        const BOT: Rgb = Rgb::new(0x40, 0x19, 0x07);
+        let bot = flame_palette(params.typing, params.working).bot;
         const BANDS: usize = 48;
         let band_h = logical_h / BANDS as f32;
         for b in 0..BANDS {
             let f = b as f32 / (BANDS as f32 - 1.0); // 0 = top, 1 = bottom
             let y = f * logical_h;
-            let color = lerp_rgb(TOP, BOT, f);
+            let color = lerp_rgb(TOP, bot, f);
             // Overlap by 1px to avoid seams between bands.
             out.push((
                 scaled(0.0, y, logical_w, band_h + 1.0, sf),
@@ -53,6 +50,11 @@ pub(crate) fn push_backdrop(
         ));
     }
 }
+
+/// The mark drawn before a Claude Code tab's title (the same glyph Claude
+/// Code puts in its own terminal title), in Claude's coral.
+pub(crate) const CLAUDE_MARK: char = '\u{2733}';
+const CLAUDE_CORAL: Color = Color::rgb(0xd9, 0x77, 0x57);
 
 /// Peak alpha of the visual-bell wash — subtle by design (a fire flaring up, not a
 /// blinding strobe).
@@ -77,6 +79,75 @@ pub(crate) fn bell_wash(
     ));
 }
 
+/// The fire's colors at one activity mood: spark birth (`hot`) → mid-rise
+/// (`mid`) → cooled (`dark`), and the backdrop gradient's bottom (`bot`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Flame {
+    pub hot: Rgb,
+    pub mid: Rgb,
+    pub dark: Rgb,
+    pub bot: Rgb,
+}
+
+impl Flame {
+    const fn new(hot: u32, mid: u32, dark: u32, bot: u32) -> Self {
+        const fn c(x: u32) -> Rgb {
+            Rgb::new((x >> 16) as u8, (x >> 8) as u8, x as u8)
+        }
+        Self {
+            hot: c(hot),
+            mid: c(mid),
+            dark: c(dark),
+            bot: c(bot),
+        }
+    }
+
+    fn lerp(a: Flame, b: Flame, t: f32) -> Flame {
+        Flame {
+            hot: lerp_rgb(a.hot, b.hot, t),
+            mid: lerp_rgb(a.mid, b.mid, t),
+            dark: lerp_rgb(a.dark, b.dark, t),
+            bot: lerp_rgb(a.bot, b.bot, t),
+        }
+    }
+
+    /// `a` → `b` → `c` as `t` goes 0 → 0.5 → 1 (smoothstepped per leg).
+    fn path(a: Flame, b: Flame, c: Flame, t: f32) -> Flame {
+        let t = t.clamp(0.0, 1.0);
+        let ease = |x: f32| x * x * (3.0 - 2.0 * x);
+        if t < 0.5 {
+            Flame::lerp(a, b, ease(t * 2.0))
+        } else {
+            Flame::lerp(b, c, ease(t * 2.0 - 1.0))
+        }
+    }
+}
+
+/// The default dim-red campfire.
+const FLAME_BASE: Flame = Flame::new(0xff9d3c, 0xe25a1c, 0x7a1a05, 0x401907);
+const FLAME_ORANGE: Flame = Flame::new(0xffc46b, 0xff8a1f, 0x9a4206, 0x552808);
+const FLAME_YELLOW: Flame = Flame::new(0xfff6c0, 0xffd23a, 0xa86c0a, 0x5c3c06);
+const FLAME_WHITE: Flame = Flame::new(0xffffff, 0xf2f5fa, 0x8a90a0, 0x44464e);
+const FLAME_BLUE: Flame = Flame::new(0xcfe6ff, 0x4ea8ff, 0x14408a, 0x0d234f);
+
+/// The fire's palette for a mood: `typing` walks red → orange → yellow,
+/// then `working` walks from there → white → blue. Easing either back to 0
+/// retraces the same colors in reverse, back to the dim red.
+pub(crate) fn flame_palette(typing: f32, working: f32) -> Flame {
+    let warm = Flame::path(FLAME_BASE, FLAME_ORANGE, FLAME_YELLOW, typing);
+    if working <= 0.0 {
+        return warm;
+    }
+    Flame::path(warm, FLAME_WHITE, FLAME_BLUE, working)
+}
+
+/// Spark brightness + count multipliers for a mood: up to +25% brighter and
+/// +35% more sparks at full activity ("slightly", per the design brief).
+fn mood_boost(typing: f32, working: f32) -> (f32, f32) {
+    let level = typing.max(working).clamp(0.0, 1.0);
+    (1.0 + 0.25 * level, 1.0 + 0.35 * level)
+}
+
 /// Trail segments per spark. Sparks render as short velocity-stretched streaks
 /// (motion blur): the head is brightest, the tail tapers in size and alpha, and
 /// the streak spans the full inter-frame displacement so consecutive frames
@@ -93,7 +164,11 @@ const TRAIL_SEGMENTS: usize = 4;
 /// stateless — driven by `t` (seconds) alone, so it animates with no stored state
 /// and renders identically windowed + headless. `frame_dt` is the animation tick
 /// interval, sizing the (experimental) motion-blur trails.
-pub(crate) fn spark_quads(
+///
+/// At an activity mood `(typing, working)`: recolored via
+/// [`flame_palette`], slightly brighter and denser as activity rises.
+pub(crate) fn spark_quads_mood(
+    (typing, working): (f32, f32),
     density: f32,
     t: f32,
     logical_w: f32,
@@ -102,7 +177,15 @@ pub(crate) fn spark_quads(
     frame_dt: f32,
 ) -> Vec<([f32; 4], [f32; 4])> {
     use std::f32::consts::PI;
-    let n = ((50.0 * density).round() as i32).clamp(0, 240) as usize;
+    let flame = flame_palette(typing, working);
+    let (bright, more) = mood_boost(typing, working);
+    // The base field keeps its exact phases at any mood (its stratified
+    // offsets depend on `n_base`, so changing the count would make every
+    // spark jump). Mood sparks are extra, independently-phased ones that fade
+    // in one at a time as `more` rises — no pop, no reshuffle.
+    let n_base = ((50.0 * density).round() as i32).clamp(0, 240) as usize;
+    let extra = (50.0 * density * (more - 1.0)).clamp(0.0, 80.0);
+    let n = n_base + extra.ceil() as usize;
     let mut out = Vec::with_capacity(n * TRAIL_SEGMENTS);
     for i in 0..n {
         let fi = i as f32;
@@ -116,7 +199,14 @@ pub(crate) fn spark_quads(
         // and rate both came from one seed, similar-seeded sparks move in lockstep
         // and bunch up — embers emitted in bursts with dead gaps. Evenly-spread
         // offsets keep emission continuous.
-        let offset = (fi + 0.5 * seed) / n as f32;
+        let (offset, fade_in) = if i < n_base {
+            ((fi + 0.5 * seed) / n_base as f32, 1.0)
+        } else {
+            (
+                hash(91.7, 3.3),
+                (extra - (i - n_base) as f32).clamp(0.0, 1.0),
+            )
+        };
         let life = 2.5 + hash(78.233, 1.7) * 2.5;
         let phase = ((t / life) + offset).fract(); // 0 = born at bottom, 1 = gone at top
         let base_x = hash(37.719, 2.3) * logical_w;
@@ -126,12 +216,12 @@ pub(crate) fn spark_quads(
         let y = logical_h + 12.0 - phase * (logical_h + 24.0);
         // Hot amber near the fire, cooling to deep ember as it rises.
         let color = if phase < 0.5 {
-            lerp_rgb(AMBER, ACCENT, phase * 2.0)
+            lerp_rgb(flame.hot, flame.mid, phase * 2.0)
         } else {
-            lerp_rgb(ACCENT, EMBER_DARK, (phase - 0.5) * 2.0)
+            lerp_rgb(flame.mid, flame.dark, (phase - 0.5) * 2.0)
         };
         let flicker = 0.8 + 0.2 * (t * (8.0 + seed * 6.0) + fi).sin();
-        let alpha = (PI * phase).sin().max(0.0) * 0.85 * flicker;
+        let alpha = ((PI * phase).sin().max(0.0) * 0.85 * flicker * bright * fade_in).min(1.0);
         let size = 2.0 + seed * 4.0;
         // Analytic velocity (logical px/s) of the closed-form motion above:
         // vertical rise from the phase ramp, lateral from the sway derivative.
@@ -1018,12 +1108,29 @@ pub(crate) fn build_tabs(
             } else {
                 format!("{}  ⌘{}", tab.title, i + 1)
             };
+            let label = if tab.claude && !tab.editing {
+                format!("{CLAUDE_MARK} {label}")
+            } else {
+                label
+            };
             let fg = if tab.active || tab.editing || dragging_this {
                 Color::rgb(0xff, 0xff, 0xff)
             } else {
                 Color::rgb(0x8a, 0x8a, 0x8a)
             };
-            spans.push((center(&label, width), fg));
+            let centered = center(&label, width);
+            match centered
+                .split_once(CLAUDE_MARK)
+                .filter(|_| tab.claude && !tab.editing)
+            {
+                // Same columns either way; the mark is just its own coral span.
+                Some((pre, post)) => {
+                    spans.push((pre.to_string(), fg));
+                    spans.push((CLAUDE_MARK.to_string(), CLAUDE_CORAL));
+                    spans.push((post.to_string(), fg));
+                }
+                None => spans.push((centered, fg)),
+            }
             col += width;
         }
         if let Some((title, t)) = ghost {
@@ -2318,6 +2425,28 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     #[test]
+    fn flame_palette_walks_the_mood_colors() {
+        assert_eq!(super::flame_palette(0.0, 0.0), super::FLAME_BASE);
+        assert_eq!(super::flame_palette(0.5, 0.0), super::FLAME_ORANGE);
+        assert_eq!(super::flame_palette(1.0, 0.0), super::FLAME_YELLOW);
+        assert_eq!(super::flame_palette(1.0, 0.5), super::FLAME_WHITE);
+        assert_eq!(super::flame_palette(0.0, 1.0), super::FLAME_BLUE);
+        assert_eq!(super::flame_palette(1.0, 1.0), super::FLAME_BLUE);
+    }
+
+    #[test]
+    fn mood_adds_sparks_without_moving_the_base_field() {
+        let calm = super::spark_quads_mood((0.0, 0.0), 1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
+        let busy = super::spark_quads_mood((0.0, 1.0), 1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
+        assert!(busy.len() > calm.len());
+        assert!(busy.len() <= calm.len() * 14 / 10);
+        // Same positions/sizes for every base spark (only color/alpha differ).
+        for (a, b) in calm.iter().zip(&busy) {
+            assert_eq!(a.0, b.0);
+        }
+    }
+
+    #[test]
     fn center_pads_ascii_to_width() {
         let out = center("ab", 6);
         assert_eq!(out, "  ab  ");
@@ -2403,6 +2532,7 @@ mod tests {
         );
         let tabs: Vec<TabLabel> = (0..4)
             .map(|i| TabLabel {
+                claude: false,
                 title: format!("tab {i}"),
                 active: i == 0,
                 editing: false,
@@ -2685,20 +2815,20 @@ mod spark_tests {
 
     #[test]
     fn every_spark_renders_a_full_trail() {
-        let q = spark_quads(1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
+        let q = spark_quads_mood((0.0, 0.0), 1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
         assert_eq!(q.len(), 50 * TRAIL_SEGMENTS);
     }
 
     #[test]
     fn deterministic_in_time() {
-        let a = spark_quads(1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
-        let b = spark_quads(1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
+        let a = spark_quads_mood((0.0, 0.0), 1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
+        let b = spark_quads_mood((0.0, 0.0), 1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
         assert_eq!(a, b);
     }
 
     #[test]
     fn tail_fades_and_shrinks_behind_the_head() {
-        let q = spark_quads(1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
+        let q = spark_quads_mood((0.0, 0.0), 1.0, 8.0, 1000.0, 620.0, 2.0, 1.0 / 15.0);
         // First TRAIL_SEGMENTS entries are one spark, head first.
         let head = &q[0];
         let tail = &q[TRAIL_SEGMENTS - 1];

@@ -6,6 +6,19 @@ follow [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- The campfire now reacts to what is going on. While you type, the glow and
+  sparks slowly warm from the dim red to orange and then yellow; while Claude
+  Code is working in the active tab, they shift to white and then blue. At
+  full activity the fire is slightly brighter, with slightly more sparks.
+  When you stop typing, or Claude finishes, the colors drift back through
+  the same cycle to the default dim red over a few seconds.
+- A tab running Claude Code is named after its Claude session, with Claude's
+  ✳ mark before the name, and the name follows the session as Claude renames
+  it. A tab you renamed yourself keeps your name. Ember reads this from the
+  terminal title Claude Code already sets, so nothing needs configuring.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

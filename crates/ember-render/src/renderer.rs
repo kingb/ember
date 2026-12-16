@@ -33,7 +33,7 @@ use crate::paint::{
     build_ime_preedit, build_palette, build_restore_list, build_restore_main, build_search_bar,
     build_settings, build_tabs, debug_emit, grid_quads, hold_ring_quads, measure_cell_width,
     morph_quads, push_backdrop, scrollbar, scrollbar_geometry, selection_quads, shape_grid,
-    spark_quads, split_preview,
+    spark_quads_mood, split_preview,
 };
 use crate::selection::AnchoredSelection;
 
@@ -89,6 +89,9 @@ pub struct TabLabel {
     /// True when this tab has an unseen bell (a background tab belled) — draws a
     /// small amber indicator so the user can see which tab wants attention.
     pub bell: bool,
+    /// The tab's title is a Claude Code session name: draw the Claude mark
+    /// (a coral ✳) before it.
+    pub claude: bool,
 }
 
 /// A blocking confirm modal: a title, a one-line message, and two buttons.
@@ -155,6 +158,12 @@ pub struct BackdropParams {
     /// velocity-stretched trail segments so consecutive frames' streaks
     /// connect end-to-end at any configured frame rate.
     pub frame_dt: f32,
+    /// Activity mood `0..=1`: how far the fire has warmed toward "the user is
+    /// typing" (red → orange → yellow). Eased over time by the app.
+    pub typing: f32,
+    /// Activity mood `0..=1`: how far the fire has shifted toward "Claude is
+    /// working" (→ white → blue), layered over `typing`.
+    pub working: f32,
 }
 
 impl Default for BackdropParams {
@@ -166,6 +175,8 @@ impl Default for BackdropParams {
             density: 1.0,
             time: 0.0,
             frame_dt: 1.0 / 15.0,
+            typing: 0.0,
+            working: 0.0,
         }
     }
 }
@@ -1508,6 +1519,8 @@ impl Renderer {
             let b = &params;
             (a.gradient, a.sparks, a.density, a.scrim, a.frame_dt)
                 != (b.gradient, b.sparks, b.density, b.scrim, b.frame_dt)
+                // The mood recolors the (static-scene) gradient too.
+                || (a.typing, a.working) != (b.typing, b.working)
         };
         if scene_changed {
             self.scene_dirty = true;
@@ -1670,7 +1683,8 @@ impl Renderer {
         if animation_only {
             let lw = self.config.width as f32 / sf;
             let lh = self.config.height as f32 / sf;
-            let spark_rects = spark_quads(
+            let spark_rects = spark_quads_mood(
+                (self.backdrop.typing, self.backdrop.working),
                 self.backdrop.density,
                 self.backdrop.time,
                 lw,
@@ -1821,7 +1835,8 @@ impl Renderer {
                     );
                 }
                 if self.backdrop.sparks {
-                    spark_rects = spark_quads(
+                    spark_rects = spark_quads_mood(
+                        (self.backdrop.typing, self.backdrop.working),
                         self.backdrop.density,
                         self.backdrop.time,
                         logical_w,

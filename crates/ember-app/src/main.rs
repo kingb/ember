@@ -385,6 +385,10 @@ pub(crate) struct Shared {
     /// Latest OSC title per session, so the window title can be re-asserted on
     /// tab/pane switch (not just when a fresh Title event happens to arrive).
     pub(crate) titles: std::collections::HashMap<SessionId, String>,
+    /// Sessions currently running Claude Code, from its terminal-title
+    /// protocol (see [`parse_claude_title`]): session name + working flag.
+    /// Drives Claude tab labels and the "Claude is working" fire mood.
+    pub(crate) claude: std::collections::HashMap<SessionId, ClaudePane>,
     /// Latest OSC 1337 `CurrentDir` per session — a new split spawned FROM a
     /// pane inherits its cwd (design §8.1). Not removed on exit; only read
     /// while spawning, and a dead `SessionId` is never reused.
@@ -948,6 +952,7 @@ impl ApplicationHandler<EmberEvent> for App {
             mouse_press: None,
             last_mouse_cell: None,
             titles: std::collections::HashMap::new(),
+            claude: std::collections::HashMap::new(),
             cwd_by_session: std::collections::HashMap::new(),
             pane_meta: std::collections::HashMap::new(),
             snapshots: restore_on
@@ -1414,7 +1419,10 @@ impl ApplicationHandler<EmberEvent> for App {
                         win.set_ime_preedit(String::new());
                     }
                     match target {
-                        window_state::CommitTarget::Terminal => win.ime_commit(shared, &text),
+                        window_state::CommitTarget::Terminal => {
+                            win.last_typed = Some(Instant::now());
+                            win.ime_commit(shared, &text)
+                        }
                         window_state::CommitTarget::Drop => {}
                         window_state::CommitTarget::Palette => {
                             for key in window_state::commit_as_field_keys(&text) {
@@ -1790,6 +1798,7 @@ impl ApplicationHandler<EmberEvent> for App {
                     key.logical_key.clone()
                 };
                 if let Some(bytes) = encode_key(&logical, mods, app_cursor, alt_meta) {
+                    win.last_typed = Some(Instant::now());
                     if let Some(h) = win.focused_session(shared) {
                         let _ = h
                             .control
@@ -1968,12 +1977,25 @@ impl ApplicationHandler<EmberEvent> for App {
                 }
             }
         }
+        let mut claude_changed: Vec<SessionId> = Vec::new();
         for (id, title) in title_updates {
+            let was = shared.claude.get(&id).cloned();
+            let now = claude_pane_from_title(was.as_ref(), &title);
+            if now != was {
+                match &now {
+                    Some(p) => shared.claude.insert(id.clone(), p.clone()),
+                    None => shared.claude.remove(&id),
+                };
+                claude_changed.push(id.clone());
+            }
             shared.titles.insert(id, title);
         }
         // Drop titles for sessions that no longer exist.
         shared
             .titles
+            .retain(|id, _| shared.sessions.contains_key(id));
+        shared
+            .claude
             .retain(|id, _| shared.sessions.contains_key(id));
         // Session-snapshot metadata (design's session-restore feature): a
         // command-line/end report or a cwd report mutates `pane_meta` and
@@ -2078,6 +2100,21 @@ impl ApplicationHandler<EmberEvent> for App {
                 .unwrap_or(focused_id);
             if let Some(w) = self.windows.get_mut(&wid) {
                 w.on_search_result(&session, hit);
+            }
+        }
+        // A Claude pane's session name / working state changed: refresh its
+        // window's tab strip (once per window).
+        let mut relabel: Vec<WindowId> = Vec::new();
+        for session in claude_changed {
+            if let Some(wid) = shared.session_window.get(&session).copied() {
+                if !relabel.contains(&wid) {
+                    relabel.push(wid);
+                }
+            }
+        }
+        for wid in relabel {
+            if let Some(w) = self.windows.get_mut(&wid) {
+                w.sync_layout(shared);
             }
         }
         // Neither loop above touches the focused window through `win` (each
@@ -4853,6 +4890,9 @@ impl Shared {
             density: bg.ember_density,
             time: t,
             frame_dt: 1.0 / (bg.ember_fps.clamp(1, 240) as f32),
+            // The per-window activity mood is layered on by `WindowState`.
+            typing: 0.0,
+            working: 0.0,
         }
     }
 
@@ -4978,6 +5018,50 @@ fn url_is_openable(url: &str) -> bool {
 /// 1-based number when unset. One rule shared by the tab strip, `ctl state`,
 /// and `ctl focus`, so what an external tool matches on is exactly what the
 /// user sees in the strip.
+/// A session running Claude Code (see [`parse_claude_title`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClaudePane {
+    /// The session name Claude Code shows ("Claude Code" until it names it).
+    pub(crate) name: String,
+    /// Claude is mid-turn (spinner in its title) rather than idle.
+    pub(crate) working: bool,
+}
+
+/// Parse Claude Code's terminal title: `"✳ <name>"` while idle, a spinner
+/// glyph (`◐◑◒◓`, braille, …) + `" <name>"` while working. Returns
+/// `(working, name)`, or `None` for any other title.
+pub(crate) fn parse_claude_title(title: &str) -> Option<(bool, &str)> {
+    let mut chars = title.chars();
+    let mark = chars.next()?;
+    let rest = chars.as_str().strip_prefix(' ')?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let working = match mark {
+        '\u{2733}' => false,                                       // ✳ idle
+        '\u{25d0}'..='\u{25d3}' | '\u{25f4}'..='\u{25f7}' => true, // ◐◑◒◓ ◴◵◶◷
+        '\u{2801}'..='\u{28ff}' => true,                           // braille spinners
+        '\u{2722}' | '\u{2736}' | '\u{273b}' | '\u{273d}' => true, // ✢✶✻✽
+        _ => return None,
+    };
+    Some((working, rest))
+}
+
+/// A session's Claude state after it sets `title`. Claude Code always opens
+/// with an idle `✳` title, so a spinner-style title only counts for a pane
+/// already known to be Claude — a random braille progress spinner from
+/// another program never turns a shell tab into a "Claude" tab.
+pub(crate) fn claude_pane_from_title(was: Option<&ClaudePane>, title: &str) -> Option<ClaudePane> {
+    let (working, name) = parse_claude_title(title)?;
+    if working && was.is_none() {
+        return None;
+    }
+    Some(ClaudePane {
+        name: name.to_string(),
+        working,
+    })
+}
+
 fn tab_display_title(title: &str, index: usize) -> String {
     if title.is_empty() {
         format!("{}", index + 1)
@@ -6112,6 +6196,69 @@ mod tests {
         assert!(!url_is_openable("httpss://example.com"));
         assert!(url_is_openable("HTTP://EXAMPLE.COM"));
         assert!(url_is_openable("HtTpS://example.com"));
+    }
+
+    #[test]
+    fn parses_claude_code_titles() {
+        use super::parse_claude_title;
+        assert_eq!(
+            parse_claude_title("✳ Claude Code"),
+            Some((false, "Claude Code"))
+        );
+        assert_eq!(
+            parse_claude_title("✳ Fix the parser"),
+            Some((false, "Fix the parser"))
+        );
+        assert_eq!(
+            parse_claude_title("◐ Fix the parser"),
+            Some((true, "Fix the parser"))
+        );
+        assert_eq!(parse_claude_title("◓ x"), Some((true, "x")));
+        assert_eq!(parse_claude_title("⠋ x"), Some((true, "x")));
+        assert_eq!(parse_claude_title(""), None); // Claude exited
+        assert_eq!(parse_claude_title("me@host: ~/src"), None);
+        assert_eq!(parse_claude_title("✳"), None);
+        assert_eq!(parse_claude_title("✳ "), None);
+    }
+
+    #[test]
+    fn spinner_titles_only_count_for_known_claude_panes() {
+        use super::{ClaudePane, claude_pane_from_title};
+        // Another program's braille spinner never makes a Claude tab...
+        assert_eq!(claude_pane_from_title(None, "⠋ Installing"), None);
+        // ...but Claude's own idle → working → idle sequence tracks through.
+        let idle = claude_pane_from_title(None, "✳ Claude Code").unwrap();
+        assert!(!idle.working);
+        let busy = claude_pane_from_title(Some(&idle), "◑ Refactor tabs").unwrap();
+        assert_eq!(
+            busy,
+            ClaudePane {
+                name: "Refactor tabs".into(),
+                working: true
+            }
+        );
+        assert_eq!(claude_pane_from_title(Some(&busy), ""), None);
+    }
+
+    #[test]
+    fn mood_rises_then_retraces_back_to_rest() {
+        use crate::window_state::ease_mood;
+        let mut m = (0.0, 0.0);
+        for _ in 0..30 {
+            m = ease_mood(m, true, false, 0.1); // 3 s of typing
+        }
+        assert_eq!(m.0, 1.0);
+        let mut m2 = m;
+        m2 = ease_mood(m2, false, false, 0.1);
+        assert!(m2.0 < 1.0 && m2.0 > 0.9, "falls slowly, doesn't snap");
+        for _ in 0..30 {
+            m = ease_mood(m, false, true, 0.1); // Claude working
+        }
+        assert_eq!(m.1, 1.0);
+        for _ in 0..100 {
+            m = ease_mood(m, false, false, 0.1); // all quiet for 10 s
+        }
+        assert_eq!(m, (0.0, 0.0));
     }
 
     #[test]

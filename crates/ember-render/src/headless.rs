@@ -24,7 +24,7 @@ use crate::paint::{
     AboutLayout, bell_wash, build_about, build_confirm, build_fps, build_help, build_ime_preedit,
     build_palette, build_restore_list, build_restore_main, build_search_bar, build_settings,
     build_tabs, grid_quads, hold_ring_quads, link_quads, measure_cell_width, morph_quads,
-    push_backdrop, scrollbar, selection_quads, shape_grid, spark_quads, split_preview,
+    push_backdrop, scrollbar, selection_quads, shape_grid, spark_quads_mood, split_preview,
 };
 use crate::quads::{QuadRenderer, srgb_to_linear};
 use crate::renderer::{
@@ -367,7 +367,8 @@ pub fn capture_reusing(
         push_backdrop(&mut rects, &bp, shot.logical_w, shot.logical_h, sf);
         spark_layer = rects.len();
         if shot.backdrop.sparks {
-            spark_rects = spark_quads(
+            spark_rects = spark_quads_mood(
+                (shot.backdrop.typing, shot.backdrop.working),
                 shot.backdrop.density,
                 shot.backdrop.time,
                 shot.logical_w,

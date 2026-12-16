@@ -406,15 +406,23 @@ pub fn run(opts: Opts) -> Result<String, String> {
         .tabs
         .iter()
         .enumerate()
-        .map(|(i, t)| TabLabel {
-            title: if t.title.is_empty() {
-                format!("{}", i + 1)
-            } else {
-                t.title.clone()
-            },
-            active: i == tree.active,
-            editing: false,
-            bell: opts.bell_tab == Some(i),
+        .map(|(i, t)| {
+            // Preview a Claude Code tab: EMBER_CLAUDE_TAB="<session name>"
+            // labels the first tab as that Claude session.
+            let claude_name = std::env::var("EMBER_CLAUDE_TAB").ok().filter(|_| i == 0);
+            TabLabel {
+                claude: claude_name.is_some(),
+                title: if let Some(name) = claude_name {
+                    name
+                } else if t.title.is_empty() {
+                    format!("{}", i + 1)
+                } else {
+                    t.title.clone()
+                },
+                active: i == tree.active,
+                editing: false,
+                bell: opts.bell_tab == Some(i),
+            }
         })
         .collect();
     let shot = Shot {
@@ -463,6 +471,9 @@ pub fn run(opts: Opts) -> Result<String, String> {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(1.0 / 30.0),
+            // Activity-mood previews: EMBER_MOOD="<typing>,<working>" (0..1).
+            typing: mood_env().0,
+            working: mood_env().1,
         },
         image: opts
             .bg_image
@@ -521,4 +532,16 @@ pub fn run(opts: Opts) -> Result<String, String> {
         let _ = handle.control.send(BackendControl::Shutdown);
     }
     Ok(opts.path)
+}
+
+/// `EMBER_MOOD="typing,working"` for headless fire-mood previews; `(0, 0)`
+/// (the default dim red) when unset or malformed.
+fn mood_env() -> (f32, f32) {
+    std::env::var("EMBER_MOOD")
+        .ok()
+        .and_then(|v| {
+            let (a, b) = v.split_once(',')?;
+            Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+        })
+        .unwrap_or((0.0, 0.0))
 }
