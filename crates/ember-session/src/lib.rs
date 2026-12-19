@@ -11,6 +11,7 @@ pub mod osc633;
 pub mod palette;
 pub mod projection;
 pub mod shell_integration;
+pub mod wsl;
 
 pub use local_pty::{LocalPty, LocalPtyConfig};
 pub use palette::Palette;

@@ -1,3 +1,6 @@
+// The control protocol types are only constructed by the unix socket server.
+#![cfg_attr(not(unix), allow(dead_code))]
+
 //! Debug control surface. When `EMBER_CONTROL` is set, `ember-term`
 //! listens on a unix socket for line-delimited JSON commands, so an agent or CI
 //! can **drive and introspect the live app** without a human at the keyboard:
@@ -1103,10 +1106,27 @@ mod unix {
     }
 }
 
+/// Non-unix stand-in for the control listener (the socket is unix-only for
+/// now; a Windows named-pipe transport could slot in behind this API).
+#[cfg(not(unix))]
+pub struct ControlServer {
+    bind_path: std::path::PathBuf,
+}
+
+#[cfg(not(unix))]
+impl ControlServer {
+    pub fn path(&self) -> &std::path::Path {
+        &self.bind_path
+    }
+
+    pub fn stop(self) {}
+}
+
 #[cfg(not(unix))]
 pub fn spawn_listener(
     _p: &std::path::Path,
-) -> std::io::Result<std::sync::mpsc::Receiver<ControlMsg>> {
+    _waker: std::sync::Arc<dyn Fn() + Send + Sync>,
+) -> std::io::Result<(std::sync::mpsc::Receiver<ControlMsg>, ControlServer)> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "control socket is unix-only",

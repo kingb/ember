@@ -260,7 +260,13 @@ pub fn state_path() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(xdg).join("ember/session.json"));
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state/ember/session.json"))
+    #[cfg(windows)]
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(local).join("ember").join("session.json"));
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join(".local/state/ember/session.json"))
 }
 
 /// Write `snap` to `path` atomically: serialize to a same-directory temp

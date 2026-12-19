@@ -9,6 +9,9 @@
 //! session's pixel lane into that pane's grid. This is the splits + tabs
 //! milestone — live tiled shells, on Linux and macOS.
 
+// Release builds on Windows are a GUI app: no console window behind the terminal.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod config;
 mod control;
 #[cfg(unix)]
@@ -102,7 +105,29 @@ impl log::Log for FontDebugLogger {
     fn flush(&self) {}
 }
 
+/// Windows: load DLLs only from Ember's own folder and System32. portable-pty
+/// loads an optional side-by-side `conpty.dll` by bare name, and the default
+/// search order would also try the current directory and every PATH entry,
+/// so starting Ember from a folder holding a planted `conpty.dll` would load
+/// it. Must run before the first pane is spawned.
+#[cfg(windows)]
+#[allow(unsafe_code)] // Win32 call with constant flags; no pointers involved
+fn restrict_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+    // SAFETY: takes only a flags value; supported on every Windows version
+    // ConPTY runs on (Windows 10 1809+).
+    unsafe {
+        SetDefaultDllDirectories(
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    restrict_dll_search();
     let args: Vec<String> = std::env::args().collect();
     if std::env::var_os("EMBER_FONT_DEBUG").is_some() {
         let logger = Box::leak(Box::new(FontDebugLogger(std::time::Instant::now())));
@@ -1702,14 +1727,14 @@ impl ApplicationHandler<EmberEvent> for App {
                 // GNOME those never reach us; Super+N still works under WMs
                 // that deliver it. Tabs win over Alt-as-Meta digits, matching
                 // gnome-terminal's default.
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 if let Some(n) = alt_digit_tab(&key.logical_key, mods) {
                     win.select_tab(shared, n);
                     return;
                 }
                 // The GNOME-safe conventional chords (Ctrl+Shift+X, Alt+Shift+X)
                 // translate onto the same shortcut handler Super uses.
-                #[cfg(target_os = "linux")]
+                #[cfg(not(target_os = "macos"))]
                 if let Some((k, m)) = linux_chord_translate(&key.logical_key, mods) {
                     // Ctrl+Shift+N == Cmd+N (new window); Alt+Shift+N ==
                     // Cmd+Shift+N (move tab to new window) — `linux_chord_translate`
@@ -3107,14 +3132,45 @@ fn resolve_restore_action(
 /// eligible for pre-type; a missing/absent cwd falls back to `$HOME` with NO
 /// pre-type — the saved command's working-directory context is gone, so
 /// blindly retyping it there would be actively misleading, not helpful.
-fn resolve_restore_cwd(pane: &session_state::PaneSnap) -> (Option<String>, Option<String>) {
+///
+/// `panes_run_in_wsl`: new panes launch through `wsl.exe` (see
+/// [`panes_run_in_wsl`]). Only then is a `/…` cwd taken on trust: it came
+/// from a WSL pane's Linux shell, can't be checked from Windows, and
+/// `wsl.exe --cd` falls back to `~` if it's gone. With a native Windows
+/// shell the same path would be an invalid spawn cwd, so it gets the normal
+/// exists check (and fails it).
+fn resolve_restore_cwd(
+    pane: &session_state::PaneSnap,
+    panes_run_in_wsl: bool,
+) -> (Option<String>, Option<String>) {
     if let Some(dir) = pane.cwd.as_deref() {
-        if std::path::Path::new(dir).is_dir() {
+        let unverifiable_wsl_path = panes_run_in_wsl && dir.starts_with('/');
+        if unverifiable_wsl_path || std::path::Path::new(dir).is_dir() {
+            // A WSL path is typed back even though it can't be checked: the
+            // pre-type is only typed at the prompt, never run, and dropping
+            // it would lose the last command for every WSL pane.
             return (Some(dir.to_string()), pane.last_cmd.clone());
         }
     }
-    let home = std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned());
+    if panes_run_in_wsl {
+        // No cwd: let `wsl.exe --cd ~` open the Linux home. A Windows
+        // %USERPROFILE% here would land in /mnt/c/Users/<me>.
+        return (None, None);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| h.to_string_lossy().into_owned());
     (home, None)
+}
+
+/// Whether new panes launch through `wsl.exe` (Windows with
+/// `shell = "wsl.exe"`), so their cwds are Linux paths.
+fn panes_run_in_wsl(config: &Config) -> bool {
+    cfg!(windows)
+        && config
+            .shell
+            .as_deref()
+            .is_some_and(ember_session::wsl::is_wsl)
 }
 
 /// Clamp a saved window position onto a visible monitor: if `pos`'s origin
@@ -3369,7 +3425,7 @@ fn replay_restored_window(
 ) -> bool {
     for (i, tab_snap) in win_snap.tabs.iter().enumerate() {
         let (first_pane, ops) = session_state::split_ops(&tab_snap.splits);
-        let (cwd, pretype_cmd) = resolve_restore_cwd(&first_pane);
+        let (cwd, pretype_cmd) = resolve_restore_cwd(&first_pane, panes_run_in_wsl(&shared.config));
         let ok = if i == 0 {
             win.spawn_session(
                 shared,
@@ -3429,7 +3485,8 @@ fn replay_restored_window(
             } else {
                 Axis::Vertical
             };
-            let (op_cwd, op_pretype) = resolve_restore_cwd(pane_snap);
+            let (op_cwd, op_pretype) =
+                resolve_restore_cwd(pane_snap, panes_run_in_wsl(&shared.config));
             let before_focus = win.tree.tabs[tab_idx].focus;
             win.split_pane_with_cwd(shared, parent_pane, axis, *ratio as f64, op_cwd);
             let after_focus = win.tree.tabs[tab_idx].focus;
@@ -5250,7 +5307,7 @@ fn focus_across_windows(
 /// (dash-favorite activation) so `Super+1..9` never reaches the app there;
 /// `Alt+1..9` is the gnome-terminal/Tilix convention. Pure and un-gated so
 /// both platforms' test builds exercise it; call sites are Linux-only.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn alt_digit_tab(key: &Key, mods: ModifiersState) -> Option<usize> {
     if !mods.alt_key() || mods.super_key() || mods.control_key() {
         return None;
@@ -5282,7 +5339,7 @@ fn alt_digit_tab(key: &Key, mods: ModifiersState) -> Option<usize> {
 /// keep working wherever the WM lets them through. Whitelisted, not blanket:
 /// only chords with an Ember meaning are consumed; everything else still
 /// reaches the shell.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn linux_chord_translate(key: &Key, mods: ModifiersState) -> Option<(Key, ModifiersState)> {
     if mods.super_key() {
         return None; // Super path is handled by the primary gate.
@@ -5709,7 +5766,7 @@ mod tests {
             last_cmd: Some("echo hi".to_string()),
             was_running: false,
         };
-        let (cwd, pretype) = resolve_restore_cwd(&pane);
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
         assert_eq!(cwd.as_deref(), Some("/tmp"));
         assert_eq!(pretype.as_deref(), Some("echo hi"));
     }
@@ -5721,10 +5778,12 @@ mod tests {
             last_cmd: Some("echo hi".to_string()),
             was_running: false,
         };
-        let (cwd, pretype) = resolve_restore_cwd(&pane);
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
         assert_eq!(
             cwd,
-            std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned())
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| h.to_string_lossy().into_owned())
         );
         assert_eq!(pretype, None);
     }
@@ -5736,12 +5795,51 @@ mod tests {
             last_cmd: Some("echo hi".to_string()),
             was_running: false,
         };
-        let (cwd, pretype) = resolve_restore_cwd(&pane);
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
         assert_eq!(
             cwd,
-            std::env::var_os("HOME").map(|h| h.to_string_lossy().into_owned())
+            std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(|h| h.to_string_lossy().into_owned())
         );
         assert_eq!(pretype, None);
+    }
+
+    #[test]
+    fn resolve_restore_cwd_trusts_a_missing_linux_path_only_for_wsl_panes() {
+        let pane = crate::session_state::PaneSnap {
+            cwd: Some("/home/me/does-not-exist-12345".to_string()),
+            last_cmd: Some("make".to_string()),
+            was_running: false,
+        };
+        // WSL panes: the Linux path can't be checked from Windows; keep it.
+        let (cwd, pretype) = resolve_restore_cwd(&pane, true);
+        assert_eq!(cwd.as_deref(), Some("/home/me/does-not-exist-12345"));
+        assert_eq!(pretype.as_deref(), Some("make"));
+        // Native panes (e.g. after removing `shell = "wsl.exe"`): exists
+        // check applies, so a Linux path falls back to home.
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
+        assert_ne!(cwd.as_deref(), Some("/home/me/does-not-exist-12345"));
+        assert_eq!(pretype, None);
+    }
+
+    #[test]
+    fn resolve_restore_cwd_leaves_the_home_to_wsl_when_nothing_usable_was_saved() {
+        // No saved cwd (e.g. shell integration off): `None`, so wsl.exe opens
+        // the Linux home rather than %USERPROFILE% under /mnt/c.
+        let none = crate::session_state::PaneSnap {
+            cwd: None,
+            last_cmd: Some("make".to_string()),
+            was_running: false,
+        };
+        assert_eq!(resolve_restore_cwd(&none, true), (None, None));
+        // A saved Windows path that no longer exists: same.
+        let gone = crate::session_state::PaneSnap {
+            cwd: Some(r"Z:\gone-12345".to_string()),
+            last_cmd: None,
+            was_running: false,
+        };
+        assert_eq!(resolve_restore_cwd(&gone, true), (None, None));
     }
 
     // --- needs_deferred_replay (spawn_restored_window's black-pane fix) --
