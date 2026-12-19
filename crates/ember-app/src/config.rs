@@ -12,7 +12,13 @@ pub fn path() -> Option<PathBuf> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(xdg).join("ember/config.toml"));
     }
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config/ember/config.toml"))
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA").filter(|s| !s.is_empty()) {
+        return Some(PathBuf::from(appdata).join("ember").join("config.toml"));
+    }
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(|h| PathBuf::from(h).join(".config/ember/config.toml"))
 }
 
 /// Load the config, falling back to defaults on any missing/parse error.

@@ -46,7 +46,7 @@ use crate::{
     help_lines, inset, load_backdrop_image, named_key, parse_chord, resolve_window_index,
     shell_escape_path, step_selectable_row, tab_display_title, url_is_openable,
 };
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 use crate::{alt_digit_tab, linux_chord_translate};
 
 /// State for an in-progress tab drag-reorder.
@@ -1027,6 +1027,10 @@ impl WindowState {
         cfg.shell_integration = shared.config.shell_integration;
         cfg.osc52_read = shared.config.osc52_read;
         cfg.cwd = cwd.map(std::path::PathBuf::from);
+        if let Some(shell) = &shared.config.shell {
+            cfg.program = Some(shell.clone());
+            cfg.args = shared.config.args.clone();
+        }
         let handle = match LocalPty::spawn(cfg) {
             Ok(h) => h,
             Err(e) => {
@@ -1214,12 +1218,12 @@ impl WindowState {
             }
             ControlMsg::Chord(combo) => {
                 if let Some((key, mods)) = parse_chord(&combo) {
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     if let Some(n) = alt_digit_tab(&key, mods) {
                         self.select_tab(shared, n);
                         return None;
                     }
-                    #[cfg(target_os = "linux")]
+                    #[cfg(not(target_os = "macos"))]
                     if let Some((k, m)) = linux_chord_translate(&key, mods) {
                         if self.handle_shortcut(shared, &k, m) && self.tree.tabs.is_empty() {
                             return Some(ControlClose::CloseWindow);
