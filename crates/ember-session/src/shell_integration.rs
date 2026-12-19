@@ -131,13 +131,19 @@ const RCFILE_BASH_HEAD: &str = concat!(
     bash_hooks!()
 );
 
-/// The WSL-pane rcfile: `wsl.exe` normally starts a LOGIN shell (so
-/// `~/.profile` puts `~/.local/bin` etc. on PATH), but a login bash ignores
-/// `--rcfile`. So run interactive non-login and source `~/.profile` here
-/// instead — it chains `~/.bashrc` itself on stock distros; without a
-/// `.profile`, source `.bashrc` directly.
+/// The WSL-pane rcfile: `wsl.exe` normally starts a LOGIN shell, but a login
+/// bash ignores `--rcfile`. So run interactive non-login and do bash's login
+/// startup here instead, in bash's own order: `/etc/profile` (PATH entries
+/// such as /snap/bin, `/etc/profile.d`), then the first of
+/// `~/.bash_profile`, `~/.bash_login`, `~/.profile`. Those chain `~/.bashrc`
+/// on stock distros; with none of them present, source `~/.bashrc` directly.
 const RCFILE_BASH_WSL: &str = concat!(
-    r#"if [ -f "$HOME/.profile" ]; then . "$HOME/.profile"; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+    r#"[ -f /etc/profile ] && . /etc/profile
+if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile"
+elif [ -f "$HOME/.bash_login" ]; then . "$HOME/.bash_login"
+elif [ -f "$HOME/.profile" ]; then . "$HOME/.profile"
+elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"
+fi
 "#,
     bash_hooks!()
 );
@@ -254,7 +260,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ember-si-wsl-{}", std::process::id()));
         let rc = prepare_bash_wsl(&dir).unwrap();
         let body = std::fs::read_to_string(&rc).unwrap();
-        assert!(body.starts_with("if [ -f \"$HOME/.profile\" ]"));
+        // bash's login order: /etc/profile, then the first user profile.
+        assert!(body.starts_with("[ -f /etc/profile ] && . /etc/profile\n"));
+        let pos = |f: &str| body.find(f).unwrap_or_else(|| panic!("{f} missing"));
+        assert!(pos(".bash_profile") < pos(".bash_login"));
+        assert!(pos(".bash_login") < pos("$HOME/.profile"));
+        assert!(pos("$HOME/.profile") < pos("$HOME/.bashrc"));
         assert!(body.contains("633;E") && body.contains("1337;CurrentDir"));
         // Syntax-check with bash when available (it always is on CI Linux).
         if let Ok(st) = std::process::Command::new("bash")
