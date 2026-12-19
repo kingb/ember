@@ -1,0 +1,3 @@
+// Windows resource script: the exe's icon (Explorer, taskbar pins, Start menu).
+// Ordinal 1 is the icon Windows shows for the executable itself.
+1 ICON "icon.ico"
