@@ -19,9 +19,9 @@ follow [Semantic Versioning](https://semver.org).
   the warning when closing a tab whose command is still running.
 - New `shell` and `args` settings in `config.toml` choose the program each
   pane runs, on every platform. Unset, Ember runs `$SHELL` as before.
-- On Windows, `shell = "wsl.exe"` opens every pane in WSL with Ember's bash
-  shell integration, so splits open in the same Linux folder and session
-  restore reopens each pane where it was. Ember's `TERM`, `COLORTERM` and
+- On Windows, `shell = "wsl.exe"` opens every pane in WSL in your login
+  shell. With bash it gets Ember's shell integration, so splits open in the
+  same Linux folder and session restore reopens each pane where it was. Ember's `TERM`, `COLORTERM` and
   `TERM_PROGRAM` reach the Linux side through `WSLENV`.
 
 ## [0.7.0] - 2026-12-02
