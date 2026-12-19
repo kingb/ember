@@ -3110,12 +3110,20 @@ fn resolve_restore_action(
 /// eligible for pre-type; a missing/absent cwd falls back to `$HOME` with NO
 /// pre-type — the saved command's working-directory context is gone, so
 /// blindly retyping it there would be actively misleading, not helpful.
-fn resolve_restore_cwd(pane: &session_state::PaneSnap) -> (Option<String>, Option<String>) {
+///
+/// `panes_run_in_wsl`: new panes launch through `wsl.exe` (see
+/// [`panes_run_in_wsl`]). Only then is a `/…` cwd taken on trust: it came
+/// from a WSL pane's Linux shell, can't be checked from Windows, and
+/// `wsl.exe --cd` falls back to `~` if it's gone. With a native Windows
+/// shell the same path would be an invalid spawn cwd, so it gets the normal
+/// exists check (and fails it).
+fn resolve_restore_cwd(
+    pane: &session_state::PaneSnap,
+    panes_run_in_wsl: bool,
+) -> (Option<String>, Option<String>) {
     if let Some(dir) = pane.cwd.as_deref() {
-        // Windows: a `/…` cwd came from a WSL pane's Linux shell. It can't be
-        // checked from here; `wsl.exe --cd` falls back to `~` if it's gone.
-        let linux_path_on_windows = cfg!(windows) && dir.starts_with('/');
-        if linux_path_on_windows || std::path::Path::new(dir).is_dir() {
+        let unverifiable_wsl_path = panes_run_in_wsl && dir.starts_with('/');
+        if unverifiable_wsl_path || std::path::Path::new(dir).is_dir() {
             return (Some(dir.to_string()), pane.last_cmd.clone());
         }
     }
@@ -3123,6 +3131,16 @@ fn resolve_restore_cwd(pane: &session_state::PaneSnap) -> (Option<String>, Optio
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(|h| h.to_string_lossy().into_owned());
     (home, None)
+}
+
+/// Whether new panes launch through `wsl.exe` (Windows with
+/// `shell = "wsl.exe"`), so their cwds are Linux paths.
+fn panes_run_in_wsl(config: &Config) -> bool {
+    cfg!(windows)
+        && config
+            .shell
+            .as_deref()
+            .is_some_and(ember_session::wsl::is_wsl)
 }
 
 /// Clamp a saved window position onto a visible monitor: if `pos`'s origin
@@ -3377,7 +3395,7 @@ fn replay_restored_window(
 ) -> bool {
     for (i, tab_snap) in win_snap.tabs.iter().enumerate() {
         let (first_pane, ops) = session_state::split_ops(&tab_snap.splits);
-        let (cwd, pretype_cmd) = resolve_restore_cwd(&first_pane);
+        let (cwd, pretype_cmd) = resolve_restore_cwd(&first_pane, panes_run_in_wsl(&shared.config));
         let ok = if i == 0 {
             win.spawn_session(
                 shared,
@@ -3437,7 +3455,8 @@ fn replay_restored_window(
             } else {
                 Axis::Vertical
             };
-            let (op_cwd, op_pretype) = resolve_restore_cwd(pane_snap);
+            let (op_cwd, op_pretype) =
+                resolve_restore_cwd(pane_snap, panes_run_in_wsl(&shared.config));
             let before_focus = win.tree.tabs[tab_idx].focus;
             win.split_pane_with_cwd(shared, parent_pane, axis, *ratio as f64, op_cwd);
             let after_focus = win.tree.tabs[tab_idx].focus;
@@ -5717,7 +5736,7 @@ mod tests {
             last_cmd: Some("echo hi".to_string()),
             was_running: false,
         };
-        let (cwd, pretype) = resolve_restore_cwd(&pane);
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
         assert_eq!(cwd.as_deref(), Some("/tmp"));
         assert_eq!(pretype.as_deref(), Some("echo hi"));
     }
@@ -5729,7 +5748,7 @@ mod tests {
             last_cmd: Some("echo hi".to_string()),
             was_running: false,
         };
-        let (cwd, pretype) = resolve_restore_cwd(&pane);
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
         assert_eq!(
             cwd,
             std::env::var_os("HOME")
@@ -5746,13 +5765,31 @@ mod tests {
             last_cmd: Some("echo hi".to_string()),
             was_running: false,
         };
-        let (cwd, pretype) = resolve_restore_cwd(&pane);
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
         assert_eq!(
             cwd,
             std::env::var_os("HOME")
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(|h| h.to_string_lossy().into_owned())
         );
+        assert_eq!(pretype, None);
+    }
+
+    #[test]
+    fn resolve_restore_cwd_trusts_a_missing_linux_path_only_for_wsl_panes() {
+        let pane = crate::session_state::PaneSnap {
+            cwd: Some("/home/me/does-not-exist-12345".to_string()),
+            last_cmd: Some("make".to_string()),
+            was_running: false,
+        };
+        // WSL panes: the Linux path can't be checked from Windows; keep it.
+        let (cwd, pretype) = resolve_restore_cwd(&pane, true);
+        assert_eq!(cwd.as_deref(), Some("/home/me/does-not-exist-12345"));
+        assert_eq!(pretype.as_deref(), Some("make"));
+        // Native panes (e.g. after removing `shell = "wsl.exe"`): exists
+        // check applies, so a Linux path falls back to home.
+        let (cwd, pretype) = resolve_restore_cwd(&pane, false);
+        assert_ne!(cwd.as_deref(), Some("/home/me/does-not-exist-12345"));
         assert_eq!(pretype, None);
     }
 
