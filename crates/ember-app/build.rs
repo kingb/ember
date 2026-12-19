@@ -17,49 +17,24 @@ fn main() {
 
 /// Windows: compile `assets/icon.rc` into the exe so Explorer, taskbar pins and
 /// the Start menu show Ember's icon (the runtime `set_window_icon` only covers
-/// a live window). GNU targets use mingw `windres`; MSVC targets use `rc.exe`.
-/// Best-effort like the git stamp: a missing resource compiler warns, never
-/// fails the build.
+/// a live window). `embed-resource` finds `rc.exe` through the Windows SDK on
+/// MSVC (it is usually not on PATH outside a Visual Studio developer prompt)
+/// and uses mingw `windres` on GNU, cross builds included. Best-effort like the
+/// git stamp: a missing resource compiler warns, never fails the build.
 fn embed_windows_icon() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
     println!("cargo:rerun-if-changed=assets/icon.rc");
     println!("cargo:rerun-if-changed=assets/icon.ico");
-    let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let gnu = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
-    let (obj, ok) = if gnu {
-        let obj = out.join("icon.o");
-        let arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
-        let ok = [format!("{arch}-w64-mingw32-windres"), "windres".to_string()]
-            .iter()
-            .any(|w| {
-                Command::new(w)
-                    .args([
-                        "--input",
-                        "assets/icon.rc",
-                        "--output-format=coff",
-                        "--output",
-                    ])
-                    .arg(&obj)
-                    .status()
-                    .is_ok_and(|s| s.success())
-            });
-        (obj, ok)
-    } else {
-        let obj = out.join("icon.res");
-        let ok = Command::new("rc.exe")
-            .args(["/nologo", "/fo"])
-            .arg(&obj)
-            .arg("assets/icon.rc")
-            .status()
-            .is_ok_and(|s| s.success());
-        (obj, ok)
-    };
-    if ok {
-        println!("cargo:rustc-link-arg-bins={}", obj.display());
-    } else {
-        println!("cargo:warning=no Windows resource compiler found; exe will have no icon");
+    match embed_resource::compile("assets/icon.rc", embed_resource::NONE) {
+        embed_resource::CompilationResult::Ok | embed_resource::CompilationResult::NotWindows => {}
+        embed_resource::CompilationResult::NotAttempted(why) => {
+            println!("cargo:warning=exe will have no icon: {why}");
+        }
+        embed_resource::CompilationResult::Failed(why) => {
+            panic!("compiling assets/icon.rc failed: {why}");
+        }
     }
 }
 

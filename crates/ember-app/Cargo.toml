@@ -32,5 +32,10 @@ windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
 # tests/osc8_links.rs drives a projection with alacritty's no-op listener.
 alacritty_terminal.workspace = true
 
+[build-dependencies]
+# Windows exe icon: finds rc.exe through the Windows SDK on MSVC, windres on
+# GNU. A no-op when the target isn't Windows.
+embed-resource = "3"
+
 [lints]
 workspace = true
