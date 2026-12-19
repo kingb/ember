@@ -41,6 +41,9 @@ pub struct LocalPtyConfig {
     /// Off = reply with an empty payload (the safe default; see the config
     /// knob's doc in ember-core).
     pub osc52_read: bool,
+    /// Extra environment for the pane. Forwarded into WSL too when the
+    /// program is `wsl.exe`.
+    pub env: Vec<(String, String)>,
 }
 
 impl LocalPtyConfig {
@@ -53,6 +56,7 @@ impl LocalPtyConfig {
             cwd: None,
             shell_integration: true,
             osc52_read: false,
+            env: Vec::new(),
         }
     }
 }
@@ -73,6 +77,7 @@ impl SessionBackend for LocalPty {
             cwd,
             shell_integration,
             osc52_read,
+            env,
         } = config;
 
         let pty = native_pty_system();
@@ -88,44 +93,59 @@ impl SessionBackend for LocalPty {
         let is_default_shell = program.is_none();
         let program = program
             .or_else(|| std::env::var("SHELL").ok())
-            .unwrap_or_else(|| "/bin/sh".to_string());
+            .unwrap_or_else(default_shell);
         let mut cmd = CommandBuilder::new(program.clone());
-        // The user's default zsh runs as a login shell (macOS terminal
-        // convention): launched from Finder there is no inherited login env,
-        // so without `.zprofile` the Homebrew PATH etc. would be missing.
-        // (bash is left non-login: login bash ignores the --rcfile our shell
-        // integration depends on.)
-        if is_default_shell && program.rsplit('/').next() == Some("zsh") {
-            cmd.arg("-l");
-        }
-        // Auto-inject OSC 133 shell integration (env + rcfile args), chaining the
-        // user's own config. Best-effort: unsupported shells / IO errors → no-op.
-        if shell_integration {
-            let inj = crate::shell_integration::prepare(
-                &program,
-                &crate::shell_integration::integration_dir(),
-            );
-            for a in inj.args {
+        let mut pane_env: Vec<(String, String)> = vec![
+            ("TERM".into(), "xterm-256color".into()),
+            // Advertise truecolor + identify ourselves (standard TERM_PROGRAM
+            // protocol); without COLORTERM, capable apps downgrade to 256 colors.
+            ("COLORTERM".into(), "truecolor".into()),
+            ("TERM_PROGRAM".into(), "ember".into()),
+            (
+                "TERM_PROGRAM_VERSION".into(),
+                env!("CARGO_PKG_VERSION").into(),
+            ),
+        ];
+        pane_env.extend(env);
+        if crate::wsl::is_wsl(&program) {
+            crate::wsl::configure(&mut cmd, &args, cwd.as_deref(), shell_integration, pane_env);
+        } else {
+            // The user's default zsh runs as a login shell (macOS terminal
+            // convention): launched from Finder there is no inherited login env,
+            // so without `.zprofile` the Homebrew PATH etc. would be missing.
+            // (bash is left non-login: login bash ignores the --rcfile our shell
+            // integration depends on.)
+            if is_default_shell && program.rsplit('/').next() == Some("zsh") {
+                cmd.arg("-l");
+            }
+            // Auto-inject OSC 133 shell integration (env + rcfile args), chaining the
+            // user's own config. Best-effort: unsupported shells / IO errors → no-op.
+            if shell_integration {
+                let inj = crate::shell_integration::prepare(
+                    &program,
+                    &crate::shell_integration::integration_dir(),
+                );
+                for a in inj.args {
+                    cmd.arg(a);
+                }
+                for (k, v) in inj.env {
+                    cmd.env(k, v);
+                }
+            }
+            for a in args {
                 cmd.arg(a);
             }
-            for (k, v) in inj.env {
+            for (k, v) in pane_env {
                 cmd.env(k, v);
             }
-        }
-        for a in args {
-            cmd.arg(a);
-        }
-        cmd.env("TERM", "xterm-256color");
-        // Advertise truecolor + identify ourselves (standard TERM_PROGRAM
-        // protocol); without COLORTERM, capable apps downgrade to 256 colors.
-        cmd.env("COLORTERM", "truecolor");
-        cmd.env("TERM_PROGRAM", "ember");
-        cmd.env("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION"));
-        match cwd {
-            Some(dir) => cmd.cwd(dir),
-            None => {
-                if let Some(home) = std::env::var_os("HOME") {
-                    cmd.cwd(home);
+            match cwd {
+                Some(dir) => cmd.cwd(dir),
+                None => {
+                    if let Some(home) =
+                        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))
+                    {
+                        cmd.cwd(home);
+                    }
                 }
             }
         }
@@ -314,10 +334,18 @@ fn emulation_loop(
     // the PTY's foreground pgrp differs from the shell pid. Recompute after each
     // event so `is_busy()` is current for the close confirmation.
     let shell_pid = child.process_id().map(|p| p as i32);
+    #[cfg(unix)]
     let refresh_busy = |master: &(dyn portable_pty::MasterPty + Send)| {
         let fg = master.process_group_leader();
         let running = matches!((fg, shell_pid), (Some(f), Some(s)) if f != s);
         busy.store(running, Ordering::Relaxed);
+    };
+    // Windows ConPTY has no foreground process group to compare against, so
+    // the "a command is still running" close confirmation is unavailable.
+    #[cfg(not(unix))]
+    let refresh_busy = |_master: &(dyn portable_pty::MasterPty + Send)| {
+        let _ = shell_pid;
+        busy.store(false, Ordering::Relaxed);
     };
     let outbox = Arc::new(Mutex::new(Vec::<u8>::new()));
     let listener = EmberListener {
@@ -339,6 +367,17 @@ fn emulation_loop(
             Ok(ev) => ev,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 refresh_busy(master.as_ref());
+                // Windows: the pseudoconsole keeps its output pipe open after
+                // the shell exits, until ClosePseudoConsole, so the reader
+                // never sees EOF and `PtyClosed` never comes. Watch the child
+                // instead; returning drops `master`, which closes the
+                // pseudoconsole and ends the reader thread.
+                #[cfg(windows)]
+                if let Ok(Some(status)) = child.try_wait() {
+                    let code = Some(status.exit_code() as i32);
+                    let _ = event_tx.send(BackendEvent::Exited(ExitStatus { code }));
+                    break;
+                }
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -428,7 +467,32 @@ fn reap_child(mut child: Box<dyn portable_pty::Child + Send + Sync>) {
     if let Some(pid) = child.process_id() {
         sigkill(pid);
     }
+    // Windows: no SIGHUP stage; TerminateProcess the straggler.
+    #[cfg(windows)]
+    let _ = child.kill();
     let _ = child.wait();
+}
+
+/// The shell to launch when neither the caller nor `$SHELL` names one.
+#[cfg(unix)]
+fn default_shell() -> String {
+    "/bin/sh".to_string()
+}
+
+/// Windows: PowerShell 7 (`pwsh`) if installed, else Windows PowerShell,
+/// else `%COMSPEC%` (cmd.exe).
+#[cfg(windows)]
+fn default_shell() -> String {
+    let on_path = |exe: &str| {
+        std::env::var_os("PATH")
+            .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d.join(exe).is_file()))
+    };
+    for exe in ["pwsh.exe", "powershell.exe"] {
+        if on_path(exe) {
+            return exe.to_string();
+        }
+    }
+    std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string())
 }
 
 #[cfg(unix)]

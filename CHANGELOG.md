@@ -6,6 +6,24 @@ follow [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Added
+
+- Ember now builds and runs on Windows 10 and 11. Panes run on the Windows
+  pseudo console (ConPTY), and the default shell is PowerShell 7 if it is
+  installed, else Windows PowerShell, else `cmd`. Settings live in
+  `%APPDATA%\ember\config.toml` and the saved session in
+  `%LOCALAPPDATA%\ember\`. The Linux keyboard shortcuts apply (Ctrl+Shift
+  chords, Alt+1 to Alt+9 for tabs), links open in the default browser, and
+  the executable carries Ember's icon, so a taskbar pin shows it. Not on
+  Windows yet: the control socket (`ember-term ctl` and the MCP server), and
+  the warning when closing a tab whose command is still running.
+- New `shell` and `args` settings in `config.toml` choose the program each
+  pane runs, on every platform. Unset, Ember runs `$SHELL` as before.
+- On Windows, `shell = "wsl.exe"` opens every pane in WSL in your login
+  shell. With bash it gets Ember's shell integration, so splits open in the
+  same Linux folder and session restore reopens each pane where it was. Ember's `TERM`, `COLORTERM` and
+  `TERM_PROGRAM` reach the Linux side through `WSLENV`.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

@@ -143,10 +143,16 @@ pub type HostBackend = LinuxBackend;
 /// failure to spawn is ignored (About-page Docs/GitHub links, smart-selection).
 pub fn open_url(target: &str) {
     #[cfg(target_os = "macos")]
-    let program = "open";
-    #[cfg(not(target_os = "macos"))]
-    let program = "xdg-open";
-    let _ = std::process::Command::new(program).arg(target).spawn();
+    let _ = std::process::Command::new("open").arg(target).spawn();
+    // Windows: the shell's URL/file handler. Unlike `cmd /c start`, it takes
+    // the target as one argv entry, so `&`/`^` in URLs need no escaping.
+    #[cfg(windows)]
+    let _ = std::process::Command::new("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(target)
+        .spawn();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let _ = std::process::Command::new("xdg-open").arg(target).spawn();
 }
 
 /// Window attributes for the main terminal window, sized in logical pixels.
