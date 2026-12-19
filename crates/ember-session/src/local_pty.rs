@@ -367,6 +367,17 @@ fn emulation_loop(
             Ok(ev) => ev,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 refresh_busy(master.as_ref());
+                // Windows: the pseudoconsole keeps its output pipe open after
+                // the shell exits, until ClosePseudoConsole, so the reader
+                // never sees EOF and `PtyClosed` never comes. Watch the child
+                // instead; returning drops `master`, which closes the
+                // pseudoconsole and ends the reader thread.
+                #[cfg(windows)]
+                if let Ok(Some(status)) = child.try_wait() {
+                    let code = Some(status.exit_code() as i32);
+                    let _ = event_tx.send(BackendEvent::Exited(ExitStatus { code }));
+                    break;
+                }
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
