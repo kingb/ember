@@ -125,10 +125,71 @@ fn restrict_dll_search() {
     }
 }
 
+/// Whether this run is a command-line use (`--version`, `--help`,
+/// `--screenshot`, `ctl`, `mcp`, a bad argument) whose output should reach
+/// the terminal it was started from. A plain launch (Explorer, Start menu,
+/// taskbar) has no arguments and gets no console.
+#[cfg_attr(not(all(windows, not(debug_assertions))), allow(dead_code))]
+fn wants_parent_console(args: &[String]) -> bool {
+    args.len() > 1
+}
+
+/// Windows release builds use the GUI subsystem (no console window), so
+/// stdout/stderr go nowhere and `ember-term --version` prints nothing. Attach
+/// to the console of the process that started us, if any, and point
+/// stdout/stderr at it. Handles that are already set (output redirected to a
+/// file or pipe) are left alone.
+#[cfg(all(windows, not(debug_assertions)))]
+#[allow(unsafe_code)] // Win32 console calls; every pointer is a local constant
+fn attach_parent_console() {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+        SetStdHandle,
+    };
+    let unset =
+        |h: windows_sys::Win32::Foundation::HANDLE| h.is_null() || h == INVALID_HANDLE_VALUE;
+    // SAFETY: GetStdHandle/SetStdHandle/AttachConsole take plain values;
+    // CreateFileW gets a NUL-terminated wide string that outlives the call.
+    unsafe {
+        let need_out = unset(GetStdHandle(STD_OUTPUT_HANDLE));
+        let need_err = unset(GetStdHandle(STD_ERROR_HANDLE));
+        if !(need_out || need_err) || AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        let conout: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+        let h = CreateFileW(
+            conout.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if unset(h) {
+            return;
+        }
+        if need_out {
+            SetStdHandle(STD_OUTPUT_HANDLE, h);
+        }
+        if need_err {
+            SetStdHandle(STD_ERROR_HANDLE, h);
+        }
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     restrict_dll_search();
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(all(windows, not(debug_assertions)))]
+    if wants_parent_console(&args) {
+        attach_parent_console();
+    }
     if std::env::var_os("EMBER_FONT_DEBUG").is_some() {
         let logger = Box::leak(Box::new(FontDebugLogger(std::time::Instant::now())));
         if log::set_logger(logger).is_ok() {
@@ -6210,6 +6271,21 @@ mod tests {
         assert!(!url_is_openable("httpss://example.com"));
         assert!(url_is_openable("HTTP://EXAMPLE.COM"));
         assert!(url_is_openable("HtTpS://example.com"));
+    }
+
+    #[test]
+    fn only_command_line_runs_attach_a_console() {
+        let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!super::wants_parent_console(&args(&["ember-term"])));
+        assert!(super::wants_parent_console(&args(&[
+            "ember-term",
+            "--version"
+        ])));
+        assert!(super::wants_parent_console(&args(&[
+            "ember-term",
+            "ctl",
+            "list"
+        ])));
     }
 
     #[test]

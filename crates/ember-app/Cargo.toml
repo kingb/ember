@@ -26,7 +26,12 @@ log = "0.4"
 libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+] }
 
 [dev-dependencies]
 # tests/osc8_links.rs drives a projection with alacritty's no-op listener.
