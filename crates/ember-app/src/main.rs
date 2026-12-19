@@ -3124,8 +3124,16 @@ fn resolve_restore_cwd(
     if let Some(dir) = pane.cwd.as_deref() {
         let unverifiable_wsl_path = panes_run_in_wsl && dir.starts_with('/');
         if unverifiable_wsl_path || std::path::Path::new(dir).is_dir() {
+            // A WSL path is typed back even though it can't be checked: the
+            // pre-type is only typed at the prompt, never run, and dropping
+            // it would lose the last command for every WSL pane.
             return (Some(dir.to_string()), pane.last_cmd.clone());
         }
+    }
+    if panes_run_in_wsl {
+        // No cwd: let `wsl.exe --cd ~` open the Linux home. A Windows
+        // %USERPROFILE% here would land in /mnt/c/Users/<me>.
+        return (None, None);
     }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -5791,6 +5799,25 @@ mod tests {
         let (cwd, pretype) = resolve_restore_cwd(&pane, false);
         assert_ne!(cwd.as_deref(), Some("/home/me/does-not-exist-12345"));
         assert_eq!(pretype, None);
+    }
+
+    #[test]
+    fn resolve_restore_cwd_leaves_the_home_to_wsl_when_nothing_usable_was_saved() {
+        // No saved cwd (e.g. shell integration off): `None`, so wsl.exe opens
+        // the Linux home rather than %USERPROFILE% under /mnt/c.
+        let none = crate::session_state::PaneSnap {
+            cwd: None,
+            last_cmd: Some("make".to_string()),
+            was_running: false,
+        };
+        assert_eq!(resolve_restore_cwd(&none, true), (None, None));
+        // A saved Windows path that no longer exists: same.
+        let gone = crate::session_state::PaneSnap {
+            cwd: Some(r"Z:\gone-12345".to_string()),
+            last_cmd: None,
+            was_running: false,
+        };
+        assert_eq!(resolve_restore_cwd(&gone, true), (None, None));
     }
 
     // --- needs_deferred_replay (spawn_restored_window's black-pane fix) --
