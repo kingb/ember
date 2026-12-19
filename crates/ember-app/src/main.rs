@@ -105,7 +105,29 @@ impl log::Log for FontDebugLogger {
     fn flush(&self) {}
 }
 
+/// Windows: load DLLs only from Ember's own folder and System32. portable-pty
+/// loads an optional side-by-side `conpty.dll` by bare name, and the default
+/// search order would also try the current directory and every PATH entry,
+/// so starting Ember from a folder holding a planted `conpty.dll` would load
+/// it. Must run before the first pane is spawned.
+#[cfg(windows)]
+#[allow(unsafe_code)] // Win32 call with constant flags; no pointers involved
+fn restrict_dll_search() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+    };
+    // SAFETY: takes only a flags value; supported on every Windows version
+    // ConPTY runs on (Windows 10 1809+).
+    unsafe {
+        SetDefaultDllDirectories(
+            LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+        );
+    }
+}
+
 fn main() {
+    #[cfg(windows)]
+    restrict_dll_search();
     let args: Vec<String> = std::env::args().collect();
     if std::env::var_os("EMBER_FONT_DEBUG").is_some() {
         let logger = Box::leak(Box::new(FontDebugLogger(std::time::Instant::now())));
