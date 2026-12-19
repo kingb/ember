@@ -78,6 +78,24 @@ jobs:
         if: runner.os == 'macOS'
         run: scripts/bundle-macos.sh --debug
 
+  # Windows build gate. Compiles the app and every test target with clippy so
+  # a change that breaks the Windows build fails here, not on a contributor's
+  # machine. The test suite does not run yet: parts of it assume a unix shell
+  # and have not been checked on Windows.
+  windows:
+    name: check (windows-2025)
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Build
+        run: cargo build --release -p ember-app
+
   licenses:
     name: license gate
     runs-on: ubuntu-latest
