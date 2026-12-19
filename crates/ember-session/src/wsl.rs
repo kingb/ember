@@ -11,10 +11,12 @@
 //!   `WSLENV`. Ember's TERM/COLORTERM/TERM_PROGRAM and any per-pane extras are
 //!   appended to it (path-valued ones with the `/p` translate flag).
 //!
-//! With shell integration on, the Linux side runs
-//! `bash --rcfile <ember rc> -i` so OSC 133/633/1337 marks (cwd, command
-//! line, prompt) flow back exactly as for a native bash pane — which is what
-//! session restore needs to reopen each pane where it was.
+//! With shell integration on, a small `sh` wrapper looks up the user's login
+//! shell. For bash it runs `bash --rcfile <ember rc> -i`, so OSC 133/633/1337
+//! marks (cwd, command line, prompt) flow back exactly as for a native bash
+//! pane, which is what session restore needs to reopen each pane where it
+//! was. Any other shell (zsh, fish, ash on Alpine) starts as a login shell
+//! with no integration, as plain `wsl.exe` would start it.
 
 use std::path::Path;
 
@@ -57,17 +59,59 @@ pub fn build_args(user_args: &[String], cwd: Option<&str>, integration: bool) ->
         (None, Some(_)) => {}
         (None, None) => out.extend(["--cd".to_string(), "~".to_string()]),
     }
-    let runs_command = user.iter().any(|a| a == "-e" || a == "--exec" || a == "--");
+    let runs_command = names_command(&user);
     out.extend(user);
     if integration && !runs_command {
         out.extend([
             "-e".to_string(),
-            "bash".to_string(),
+            "sh".to_string(),
             "-c".to_string(),
-            format!("exec bash --rcfile \"${RC_ENV}\" -i"),
+            LAUNCH_SCRIPT.to_string(),
         ]);
     }
     out
+}
+
+/// The Linux-side launcher for an integrated pane (`sh -c`). It finds the
+/// user's login shell from the passwd database (falling back to `$SHELL`,
+/// then `/bin/sh`). bash gets Ember's rcfile when that file is readable;
+/// anything else, or an rcfile that did not translate into WSL (a UNC
+/// `%TEMP%`, an un-mounted drive), starts as a plain login shell.
+const LAUNCH_SCRIPT: &str = concat!(
+    r#"p=$(getent passwd "$(id -un)" 2>/dev/null); s=${p##*:}; "#,
+    r#"[ -x "$s" ] || s=${SHELL:-/bin/sh}; "#,
+    r#"case "$s" in */bash) [ -r "$EMBER_BASH_RC" ] && exec "$s" --rcfile "$EMBER_BASH_RC" -i;; esac; "#,
+    r#"exec "$s" -l"#,
+);
+
+/// Whether `wsl.exe` args already name a command to run, so there is no
+/// interactive shell of ours to start. That is `-e`/`--exec`/`--`, or the
+/// first argument that is neither an option nor an option's value: wsl.exe
+/// runs everything from there as a command line (`wsl.exe tmux`).
+fn names_command(args: &[String]) -> bool {
+    // wsl.exe options that take a value as the next argument.
+    const WITH_VALUE: &[&str] = &[
+        "-d",
+        "--distribution",
+        "--distribution-id",
+        "-u",
+        "--user",
+        "--cd",
+        "--cwd",
+        "--shell-type",
+    ];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "-e" | "--exec" | "--" => return true,
+            opt if WITH_VALUE.contains(&opt) => {
+                it.next();
+            }
+            opt if opt.starts_with('-') => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// The `WSLENV` value forwarding `names` (plus anything already listed).
@@ -153,7 +197,7 @@ mod tests {
     fn default_args_start_home_with_integration() {
         let a = build_args(&s(&["~"]), None, true);
         assert_eq!(&a[..2], &s(&["--cd", "~"])[..]);
-        assert_eq!(&a[2..4], &s(&["-e", "bash"])[..]);
+        assert_eq!(&a[2..4], &s(&["-e", "sh"])[..]);
     }
 
     #[test]
@@ -170,6 +214,46 @@ mod tests {
     fn user_command_disables_integration() {
         let a = build_args(&s(&["-e", "htop"]), None, true);
         assert_eq!(a, s(&["--cd", "~", "-e", "htop"]));
+    }
+
+    #[test]
+    fn a_plain_command_in_args_disables_integration() {
+        // `wsl.exe tmux` runs tmux; appending `-e sh -c ...` would hand
+        // tmux a bogus `-e`.
+        let a = build_args(&s(&["tmux"]), None, true);
+        assert_eq!(a, s(&["--cd", "~", "tmux"]));
+        let a = build_args(&s(&["-d", "Ubuntu", "htop", "-d", "2"]), None, true);
+        assert_eq!(a, s(&["--cd", "~", "-d", "Ubuntu", "htop", "-d", "2"]));
+    }
+
+    #[test]
+    fn option_values_are_not_mistaken_for_commands() {
+        assert!(!names_command(&s(&["-d", "Ubuntu", "-u", "root"])));
+        assert!(!names_command(&s(&[
+            "--distribution",
+            "Debian",
+            "--system"
+        ])));
+        assert!(!names_command(&s(&["--shell-type", "login"])));
+        assert!(names_command(&s(&["--", "ls"])));
+        assert!(names_command(&s(&["-u", "me", "vim"])));
+        let a = build_args(&s(&["-d", "Ubuntu"]), None, true);
+        assert_eq!(&a[a.len() - 4..a.len() - 1], &s(&["-e", "sh", "-c"])[..]);
+    }
+
+    #[test]
+    fn launch_script_parses_and_picks_the_login_shell() {
+        // Syntax-check with sh when available (always on CI Linux/macOS).
+        if let Ok(st) = std::process::Command::new("sh")
+            .args(["-n", "-c", LAUNCH_SCRIPT])
+            .status()
+        {
+            assert!(st.success(), "launch script has a sh syntax error");
+        }
+        // bash gets the rcfile only when it is readable; every shell
+        // otherwise falls through to a plain login shell.
+        assert!(LAUNCH_SCRIPT.contains(r#"*/bash) [ -r "$EMBER_BASH_RC" ] && exec"#));
+        assert!(LAUNCH_SCRIPT.ends_with(r#"exec "$s" -l"#));
     }
 
     #[test]
