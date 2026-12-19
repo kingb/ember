@@ -110,12 +110,7 @@ impl SessionBackend for LocalPty {
         if crate::wsl::is_wsl(&program) {
             crate::wsl::configure(&mut cmd, &args, cwd.as_deref(), shell_integration, pane_env);
         } else {
-            // The user's default zsh runs as a login shell (macOS terminal
-            // convention): launched from Finder there is no inherited login env,
-            // so without `.zprofile` the Homebrew PATH etc. would be missing.
-            // (bash is left non-login: login bash ignores the --rcfile our shell
-            // integration depends on.)
-            if is_default_shell && program.rsplit('/').next() == Some("zsh") {
+            if zsh_login(&program, is_default_shell, &args) {
                 cmd.arg("-l");
             }
             // Auto-inject OSC 133 shell integration (env + rcfile args), chaining the
@@ -473,6 +468,18 @@ fn reap_child(mut child: Box<dyn portable_pty::Child + Send + Sync>) {
     let _ = child.wait();
 }
 
+/// Whether to start `program` as a login shell (`-l`). zsh runs as one
+/// (macOS terminal convention): launched from Finder there is no inherited
+/// login env, so without `.zprofile` the Homebrew PATH etc. would be missing.
+/// That holds whether zsh came from `$SHELL` or the `shell` setting; explicit
+/// `args` on a chosen program are the user's call and left alone. (bash is
+/// left non-login: login bash ignores the --rcfile our shell integration
+/// depends on.)
+fn zsh_login(program: &str, is_default_shell: bool, args: &[String]) -> bool {
+    let is_zsh = program.rsplit(['/', '\\']).next() == Some("zsh");
+    is_zsh && (is_default_shell || args.is_empty())
+}
+
 /// The shell to launch when neither the caller nor `$SHELL` names one.
 #[cfg(unix)]
 fn default_shell() -> String {
@@ -562,6 +569,21 @@ mod tests {
     use ember_core::CellContent;
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn zsh_is_a_login_shell_from_shell_or_the_shell_setting() {
+        // Default shell ($SHELL) zsh: login, as before.
+        assert!(zsh_login("/bin/zsh", true, &[]));
+        // `shell = "/bin/zsh"` with no args: also login, so a Finder launch
+        // still gets .zprofile's PATH.
+        assert!(zsh_login("/bin/zsh", false, &[]));
+        assert!(zsh_login("zsh", false, &[]));
+        // Explicit args on a chosen zsh are the user's call.
+        assert!(!zsh_login("/bin/zsh", false, &["-f".to_string()]));
+        // bash stays non-login (login bash ignores --rcfile).
+        assert!(!zsh_login("/bin/bash", true, &[]));
+        assert!(!zsh_login("/usr/local/bin/zsh-wrapper", false, &[]));
+    }
 
     #[test]
     fn osc52_read_gated_off_replies_empty() {
