@@ -92,7 +92,7 @@ impl SessionBackend for LocalPty {
 
         let is_default_shell = program.is_none();
         let program = program
-            .or_else(|| std::env::var("SHELL").ok())
+            .or_else(|| std::env::var("SHELL").ok().filter(|s| usable_shell_var(s)))
             .unwrap_or_else(default_shell);
         let mut cmd = CommandBuilder::new(program.clone());
         let mut pane_env: Vec<(String, String)> = vec![
@@ -480,6 +480,14 @@ fn zsh_login(program: &str, is_default_shell: bool, args: &[String]) -> bool {
     is_zsh && (is_default_shell || args.is_empty())
 }
 
+/// Whether a `$SHELL` value can be launched. On Windows, Git Bash and MSYS
+/// export a POSIX path (`/usr/bin/bash`) that Windows cannot execute, so a
+/// `/`-rooted value is skipped in favour of the platform default.
+fn usable_shell_var(shell: &str) -> bool {
+    let posix_path_on_windows = cfg!(windows) && shell.starts_with('/');
+    !shell.is_empty() && !posix_path_on_windows
+}
+
 /// The shell to launch when neither the caller nor `$SHELL` names one.
 #[cfg(unix)]
 fn default_shell() -> String {
@@ -569,6 +577,13 @@ mod tests {
     use ember_core::CellContent;
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn shell_var_posix_paths_are_skipped_only_on_windows() {
+        assert!(!usable_shell_var(""));
+        assert!(usable_shell_var(r"C:\Program Files\PowerShell\7\pwsh.exe"));
+        assert_eq!(usable_shell_var("/usr/bin/bash"), !cfg!(windows));
+    }
 
     #[test]
     fn zsh_is_a_login_shell_from_shell_or_the_shell_setting() {
