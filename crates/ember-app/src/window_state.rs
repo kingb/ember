@@ -4076,6 +4076,53 @@ impl WindowState {
         }
     }
 
+    /// Where typing goes right now, in keystroke-routing precedence.
+    pub(crate) fn text_target(&self, shared: &Shared) -> CommitTarget {
+        commit_target(
+            self.settings_open,
+            self.palette_open,
+            self.search_open,
+            self.editing_tab.is_some(),
+            self.restore_prompt.is_some() || self.pending_close.is_some() || shared.drag.is_some(),
+        )
+    }
+
+    /// Text that arrived with no key press (an IME commit, or an accessibility
+    /// client's insert such as Speechify) goes where typing would: an open
+    /// find bar, palette or tab rename takes it, a navigation-only modal drops
+    /// it, and otherwise the focused pane gets it. Returns where it went, so
+    /// the caller can repaint a field it edited.
+    pub(crate) fn deliver_text(
+        &mut self,
+        shared: &mut Shared,
+        source: TextSource,
+        text: &str,
+    ) -> CommitTarget {
+        let target = self.text_target(shared);
+        if source == TextSource::Ime && target != CommitTarget::Terminal {
+            self.set_ime_preedit(String::new());
+        }
+        match route_text(target, source, text) {
+            TextDelivery::Drop => {}
+            TextDelivery::PaneCommit => self.ime_commit(shared, text),
+            TextDelivery::PanePaste => self.paste_into_focused(shared, text),
+            TextDelivery::Field(field, keys) => {
+                for key in &keys {
+                    match field {
+                        CommitTarget::Palette => {
+                            // Field keys hold no Enter, so no action is picked.
+                            let _ = self.palette_key(key);
+                        }
+                        CommitTarget::Search => self.search_key(shared, key),
+                        CommitTarget::Rename => self.rename_key(shared, key),
+                        CommitTarget::Drop | CommitTarget::Terminal => {}
+                    }
+                }
+            }
+        }
+        target
+    }
+
     /// The palette's action list: every chord-bound entry of the shortcut
     /// cheat sheet (`help_lines`), fuzzy-filtered by `query` (case-insensitive
     /// subsequence). Returns `(description, chord)` rows.
@@ -5128,10 +5175,100 @@ pub(crate) fn commit_as_field_keys(text: &str) -> Vec<Key> {
         .collect()
 }
 
+/// Where text that arrives with no key press came from. Both kinds go to the
+/// same place a keystroke would; they differ only in how a pane receives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextSource {
+    /// An IME commit (a composition, the emoji picker, macOS Dictation): a
+    /// pane gets it as typed text.
+    Ime,
+    /// A write from an accessibility client (Speechify, Voice Control): a pane
+    /// gets it as a paste, exactly like Cmd+V.
+    Insert,
+}
+
+/// What to do with text that arrived with no key press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TextDelivery {
+    /// A navigation-only modal is up: nothing takes it.
+    Drop,
+    /// The focused pane, as an IME commit.
+    PaneCommit,
+    /// The focused pane, as a paste.
+    PanePaste,
+    /// An open text field, as typed characters (control characters removed).
+    Field(CommitTarget, Vec<Key>),
+}
+
+/// Route text from `source` given where typing would go right now.
+pub(crate) fn route_text(target: CommitTarget, source: TextSource, text: &str) -> TextDelivery {
+    match target {
+        CommitTarget::Drop => TextDelivery::Drop,
+        CommitTarget::Terminal => match source {
+            TextSource::Ime => TextDelivery::PaneCommit,
+            TextSource::Insert => TextDelivery::PanePaste,
+        },
+        field => TextDelivery::Field(field, commit_as_field_keys(text)),
+    }
+}
+
 #[cfg(test)]
 mod commit_routing_tests {
-    use super::{CommitTarget, commit_as_field_keys, commit_target};
+    use super::{
+        CommitTarget, TextDelivery, TextSource, commit_as_field_keys, commit_target, route_text,
+    };
     use winit::keyboard::Key;
+
+    fn chars(s: &str) -> Vec<Key> {
+        s.chars()
+            .map(|c| Key::Character(c.to_string().into()))
+            .collect()
+    }
+
+    #[test]
+    fn an_insert_with_no_overlay_pastes_into_the_pane() {
+        assert_eq!(
+            route_text(CommitTarget::Terminal, TextSource::Insert, "ls -la\n"),
+            TextDelivery::PanePaste
+        );
+        assert_eq!(
+            route_text(CommitTarget::Terminal, TextSource::Ime, "日本語"),
+            TextDelivery::PaneCommit
+        );
+    }
+
+    #[test]
+    fn an_insert_lands_in_whichever_text_field_is_open() {
+        for field in [
+            CommitTarget::Search,
+            CommitTarget::Palette,
+            CommitTarget::Rename,
+        ] {
+            assert_eq!(
+                route_text(field, TextSource::Insert, "build logs"),
+                TextDelivery::Field(field, chars("build logs")),
+                "{field:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dictated_new_line_cannot_submit_a_field() {
+        // Speechify ends a phrase with "\n"; in the find bar that would be
+        // Enter (jump to next match), in rename it would commit the name.
+        assert_eq!(
+            route_text(CommitTarget::Rename, TextSource::Insert, "api\nserver\r"),
+            TextDelivery::Field(CommitTarget::Rename, chars("apiserver"))
+        );
+    }
+
+    #[test]
+    fn an_insert_behind_a_navigation_modal_is_dropped() {
+        assert_eq!(
+            route_text(CommitTarget::Drop, TextSource::Insert, "rm -rf build"),
+            TextDelivery::Drop
+        );
+    }
 
     #[test]
     fn plain_commit_goes_to_the_terminal() {

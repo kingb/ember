@@ -6,6 +6,15 @@ follow [Semantic Versioning](https://semver.org).
 
 ## [Unreleased]
 
+### Fixed
+
+- Text from dictation and accessibility tools such as Speechify now goes
+  where typing would. With the find bar, the command palette or a tab rename
+  open, the words land in that field instead of the shell behind it. A
+  dictated new line no longer submits the field. Behind a dialog that takes
+  no text, such as Settings, the text is dropped rather than sent to the
+  shell.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added
