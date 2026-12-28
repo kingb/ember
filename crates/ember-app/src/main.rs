@@ -1401,37 +1401,7 @@ impl ApplicationHandler<EmberEvent> for App {
                 // Text fields take it as typed characters; modals that only take
                 // navigation keys drop it.
                 winit::event::Ime::Commit(text) => {
-                    let target = window_state::commit_target(
-                        win.settings_open,
-                        win.palette_open,
-                        win.search_open,
-                        win.editing_tab.is_some(),
-                        win.restore_prompt.is_some()
-                            || win.pending_close.is_some()
-                            || shared.drag.is_some(),
-                    );
-                    if target != window_state::CommitTarget::Terminal {
-                        win.set_ime_preedit(String::new());
-                    }
-                    match target {
-                        window_state::CommitTarget::Terminal => win.ime_commit(shared, &text),
-                        window_state::CommitTarget::Drop => {}
-                        window_state::CommitTarget::Palette => {
-                            for key in window_state::commit_as_field_keys(&text) {
-                                let _ = win.palette_key(&key);
-                            }
-                        }
-                        window_state::CommitTarget::Search => {
-                            for key in window_state::commit_as_field_keys(&text) {
-                                win.search_key(shared, &key);
-                            }
-                        }
-                        window_state::CommitTarget::Rename => {
-                            for key in window_state::commit_as_field_keys(&text) {
-                                win.rename_key(shared, &key);
-                            }
-                        }
-                    }
+                    win.deliver_text(shared, window_state::TextSource::Ime, &text);
                 }
                 // IME switched off (or the input source changed) mid-composition
                 // with no final commit: drop the composition, or it would keep
@@ -1863,21 +1833,28 @@ impl ApplicationHandler<EmberEvent> for App {
             return;
         };
 
-        // Accessibility clients (dictation tools) reading or writing a
-        // window's terminal view: an insert pastes into that window's focused
-        // pane, exactly like Cmd+V; a first read starts its text updates.
+        // Accessibility clients (dictation tools such as Speechify) reading or
+        // writing a window's terminal view: an insert goes where typing would,
+        // so an open find bar, palette or tab rename takes it; otherwise it
+        // pastes into the focused pane, exactly like Cmd+V. A first read
+        // starts its text updates.
         for req in ember_platform::accessibility::drain() {
             use ember_platform::accessibility::AxRequest;
             let (AxRequest::Insert { view, .. } | AxRequest::Refresh { view }) = &req;
             let Some(w) = self
                 .windows
-                .values()
+                .values_mut()
                 .find(|w| w.ax.as_ref().is_some_and(|ax| ax.view() == *view))
             else {
                 continue;
             };
             match req {
-                AxRequest::Insert { text, .. } => w.paste_into_focused(shared, &text),
+                AxRequest::Insert { text, .. } => {
+                    let target = w.deliver_text(shared, window_state::TextSource::Insert, &text);
+                    if target != window_state::CommitTarget::Terminal {
+                        w.renderer.window().request_redraw();
+                    }
+                }
                 AxRequest::Refresh { .. } => w.refresh_ax(),
             }
         }
